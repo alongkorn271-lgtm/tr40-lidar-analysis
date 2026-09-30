@@ -13,9 +13,10 @@ Comparison window
 Work is done on **real range with the pre-trigger already removed** — the
 ``Range(m)`` axis the NRB/depol workbooks carry (3.75 m .. or 30 m ..), NOT bin
 indices, which differ 8x between a 3.75 m and a 30 m acquisition for the same
-distance. The default window is 300 m (above the incomplete-overlap near field)
-to 5000 m (above that is no longer boundary layer, and the Mini-MPL's own SNR
-rarely reaches past ~4 km anyway).
+distance. The default window starts where every profile starts, 150 m, where the
+geometric overlap reaches 0.99 (overlap_function.py), and ends at 5000 m (above
+that is no longer boundary layer, and the Mini-MPL's own SNR rarely reaches past
+~4 km anyway).
 
 Metrics (Matthias et al. 2004; Boeckmann et al. 2004; Wandinger et al. 2016)
 ----------------------------------------------------------------------------
@@ -42,8 +43,14 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-# Default comparison window, in real range (pre-trigger already removed).
-COMPARE_RMIN_M = 300.0
+try:                                   # where every product starts (full overlap)
+    from overlap_function import DEFAULT_MIN_RANGE_M as _PROFILE_START_M
+except Exception:                       # keep the engine importable on its own
+    _PROFILE_START_M = 150.0
+
+# Default comparison window, in real range (pre-trigger already removed). It
+# starts with the profiles themselves, so no bin the prototype measured is left out.
+COMPARE_RMIN_M = float(_PROFILE_START_M)
 COMPARE_RMAX_M = 5000.0
 # Minimum SNR for a bin to take part, applied to BOTH instruments when each has
 # an SNR profile available.
@@ -93,6 +100,11 @@ MIN_COMPARE_BINS = 10
 # comparison runs OUR method on BOTH datasets, on the MPL grid and with the same
 # smoothing, and reports the Mini-MPL's own value separately: on 2026-09-15 the
 # same-method difference is 210 m while the two definitions differ by 1199 m.
+# The layer search starts at 300 m, above the 150 m profile start on purpose: the
+# Mini-MPL co NRB dips at 240-330 m (13-15 % below its 450-1500 m level on both
+# nights checked, 2026-09-22/23 and 09-24), and searched from 150 m the gradient
+# takes the fall into that dip for a layer top (MPL layer moved to 180-390 m on 8
+# of 37 profiles, ours on none).
 LAYER_SMOOTH_M = 150.0
 LAYER_MIN_RANGE_M = 300.0
 

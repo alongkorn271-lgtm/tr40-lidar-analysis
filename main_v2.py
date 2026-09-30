@@ -8541,7 +8541,7 @@ class Step7Page(ctk.CTkFrame):
     that the prototype reproduces a known-good instrument well enough to be
     trusted on its own, and to say which acquisition configuration does it
     better. Everything is computed on real range with the pre-trigger already
-    removed, inside the boundary layer (default 300-5000 m).
+    removed, inside the boundary layer (default 150-5000 m: from full overlap up).
     """
 
     def __init__(self, master, app_state: AppState):
@@ -8558,7 +8558,7 @@ class Step7Page(ctk.CTkFrame):
         self.case2_enable = tk.BooleanVar(value=True)
 
         self.out_path = tk.StringVar(value="")
-        self.rmin_m = tk.DoubleVar(value=300.0)
+        self.rmin_m = tk.DoubleVar(value=NRB_MIN_RANGE_M)   # the profile start (full overlap)
         self.rmax_m = tk.DoubleVar(value=5000.0)
         self.snr_min = tk.DoubleVar(value=3.0)
         self.time_filter = tk.StringVar(value="night")
@@ -9269,7 +9269,7 @@ class Step7Page(ctk.CTkFrame):
         try:
             y0, y1 = (float(v) for v in str(first["Window (m)"]).split("-"))
         except Exception:
-            y0, y1 = 300.0, 5000.0
+            y0, y1 = NRB_MIN_RANGE_M, 5000.0
 
         sel_keys = {(ci, name) for ci, name, _t in self._selected()}
         for ci_ax, (ax, res) in enumerate(zip(axes, self._results)):
