@@ -14,4 +14,7 @@ streamlit>=1.36
 # Desktop GUI (main_v2.py) - optional for Streamlit-only deployments
 customtkinter>=5.2
 
+# Unattended runs (auto_fetch.py / auto_pipeline.py)
+requests>=2.31
+
 # tkinter ships with the Python standard library — no pip install needed.

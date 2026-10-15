@@ -1,0 +1,11 @@
+{
+  "root": "<results folder, e.g. the team's synced OneDrive folder Loop raw testing-2026>",
+  "tr40_share_url": "<OneDrive 'anyone with the link' URL of LiDAR-data/TR-data/Loop-24h>",
+  "mpl_folder_id": "<id of the public Google Drive folder miniMPL_Prototype_Polarization_Comparison>",
+  "month_folders": "month-name",
+  "state_dir": "<local folder for the run's own records, e.g. <repo>/_auto>",
+  "lookback_days": 14,
+  "pics": true,
+  "skip_days": [],
+  "publish_dir": "(optional) a second folder to copy results to; omit when root is already the shared folder"
+}

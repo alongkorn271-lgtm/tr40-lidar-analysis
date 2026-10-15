@@ -50,3 +50,7 @@ MPL data/
 
 # ─── Logs ─────────────────────────────────────────────────────────────────
 *.log
+
+# ─── Automation: local settings hold the share links — never commit ───────
+auto_config.local.json
+_auto/

@@ -44,6 +44,10 @@ layer_classifier.py        cloud / layer classification
 fernald_engine.py          Fernald/Klett inversion → β_aer, α_aer, AOD
 aeronet_loader.py          AERONET AOD for constraint/validation
 raw_quality_check.py / raw_quality_sheet.py   Raw QC step + workbook
+experiment_log_sheet.py    DCT-04-Log report (Summary + per-file Log) Raw QC writes; keeps hand edits
+day_folder.py              <root>/<YYYY-MM-DD>/{raw,mpl,out} layout Step 1 builds (copy/move + manifest)
+auto_fetch.py              pull new TR40 raw (OneDrive share) + MPL .nc (public Drive) into the day folders
+auto_pipeline.py           unattended run: fetch, then GUI steps per changed day/setting block (auto_run.bat)
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
 docs/                      analog range & HV, depol calibration, Licel stderr notes
@@ -64,11 +68,22 @@ docs/                      analog range & HV, depol calibration, Licel stderr no
   night-gain pass. δ still ~2× low = calibration, not a bug.
 - **Dead-time τ ≈ 4.8 ns** (measured); stderr propagates through dead-time as
   σ/(1−Nτ)² (Licel §9.3).
+- **The laser fires at 20 Hz** although the header's laser-frequency field says 0010
+  (2401 shots take 120 s). MPL `.nc` names are UTC → local = +7 h, so one UTC folder
+  splits over two day folders.
 - **SNR gate** (Step 2/3) masks low-SNR bins + normalises within the SNR-trusted
   lower troposphere; default OFF (daytime NRB path defaults ON — check the file).
 - New 2-PMT `.dat` carries ∥ (cols A–D) + ⊥ (E–H) in one file → reader `channel`
   param + depol `dual_channel_file` mode.
 - Independent pipeline tracks get their **own GUI step**, not sub-cards (user pref).
+- **Automation**: the share links live only in `auto_config.local.json` (gitignored) — never
+  put them in code or commit them. Results go straight into the team's synced OneDrive folder
+  (`root`, by month: `<Month-YYYY>/<YYYY-MM-DD>/{mpl,out,pic,raw}`); the run's own records
+  (ledger, state, logs, block copies) stay in the gitignored `_auto/` (`state_dir`). Raw files
+  dropped flat into a month folder are sorted into `<day>/raw` first (`intake`); a day re-runs
+  whenever its raw/mpl file set changes, and only after it has ended (local midnight).
+  The pipeline drives the GUI pages headless (one process per step group); a page change that
+  breaks `auto_pipeline.worker` breaks the run.
 
 ## Conventions
 - Money/units aside, this is scientific code — preserve physical correctness and
