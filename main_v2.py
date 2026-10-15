@@ -7428,7 +7428,8 @@ class Step6Page(ctk.CTkFrame):
                      text_color=theme.TEXT_SECONDARY).pack(side="left", padx=(10, 6))
         ctk.CTkEntry(fg, textvariable=self.fallback_gain_perp, width=60, **theme.input_style()).pack(side="left")
         ctk.CTkLabel(fg, text="MHz/mV (used only when a night has < 2 clean glue fits, e.g. a cloudy night; "
-                              "blank = off. C01 3.75 m at HV 750 V: 87 / 96; C02 30 m: ~90 / 97)",
+                              "blank = off. 3.75 m at HV 750 V: 87 / 96; 30 m: 90 / 97 — Auto detect "
+                              "picks the pair for the bin width)",
                      font=theme.F_TINY, text_color=theme.TEXT_MUTED).pack(side="left", padx=(8, 0))
         cb(f, "Analog saturation: use photon where the analog clipped (Licel overflow flag) "
               "or is recovering behind an overloading cloud",
@@ -7619,8 +7620,27 @@ class Step6Page(ctk.CTkFrame):
                       f"[{votes}/{len(infos)} votes] -> {int(round(3840.0/bw)) if has_pre else 0} bins")
             self.apply_preset("Licel pretrigger 1024" if has_pre
                               else "Legacy no pretrigger")
+            self._fallback_gain_for_bin(bw)
         except Exception as e:
             messagebox.showerror("Auto detect failed", str(e))
+
+    def _fallback_gain_for_bin(self, bw: float):
+        """The glue gain a cloudy night falls back to is measured per bin width (Raw QC's
+        REF_GAIN: 87 / 96 at 3.75 m, 90 / 97 at 30 m). Switch to the detected width's pair
+        unless the operator typed their own numbers."""
+        if not _HAS_RAWQC:
+            return
+        refs = _rq.REF_GAIN
+        pair = (self.fallback_gain_par.get().strip(), self.fallback_gain_perp.get().strip())
+        known = {(f"{g['par']:g}", f"{g['perp']:g}") for g in refs.values()}
+        width = min(refs, key=lambda w: abs(w - bw))
+        if pair not in known or abs(width - bw) > 0.5:
+            return
+        g = refs[width]
+        if pair != (f"{g['par']:g}", f"{g['perp']:g}"):
+            self.fallback_gain_par.set(f"{g['par']:g}")
+            self.fallback_gain_perp.set(f"{g['perp']:g}")
+            self._log(f"Fallback glue gain set for {width:g} m bins: ∥ {g['par']:g} / ⊥ {g['perp']:g} MHz/mV")
 
     @staticmethod
     def _range_axis_for(path: Path, pretrigger_bins: int, dr_m: float = 3.75,
