@@ -288,6 +288,11 @@ def klett_inversion(
 # Batch processor — daily NRB profile DataFrame
 # ---------------------------------------------------------------------------
 
+# Columns of the one-row AOD table that describe the run rather than hold a profile's AOD;
+# readers drop these and treat every other column as a profile time.
+AOD_META_COLUMNS = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
+
+
 def compute_fernald_from_nrb_df(
     df_nrb: pd.DataFrame,
     R_ref_m: float = 5000.0,

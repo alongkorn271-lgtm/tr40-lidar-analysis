@@ -134,8 +134,8 @@ def match_aeronet_to_fernald(
     aeronet_df     : output of load_aeronet_lev() (must have Time, AOD_532nm).
     fernald_aod_df : the AOD sheet from compute_fernald_from_nrb_df() — a
                      1-row DataFrame whose columns include metadata
-                     {R_ref_m, lidar_ratio_aer_sr, method} plus one
-                     timestamp column per profile.
+                     {R_ref_m, lidar_ratio_aer_sr, S_a_source, method} plus
+                     one timestamp column per profile.
     tol_min        : maximum allowed time-difference (minutes).
 
     Returns
@@ -146,7 +146,7 @@ def match_aeronet_to_fernald(
     if "AOD_532nm" not in aeronet_df.columns:
         raise ValueError("AERONET DataFrame is missing 'AOD_532nm'.")
 
-    meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
+    meta = {"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"}
     ts_cols = [c for c in fernald_aod_df.columns if c not in meta]
 
     a_times = pd.to_datetime(aeronet_df["Time"]).reset_index(drop=True)

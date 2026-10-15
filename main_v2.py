@@ -115,11 +115,13 @@ try:
     from fernald_engine import (
         compute_fernald_from_nrb_df as _fernald_run,
         SIGMA_EXT_PRESETS as _SIGMA_PRESETS,
+        AOD_META_COLUMNS as _AOD_META,
     )
     _HAS_FERNALD = True
 except ImportError:
     _HAS_FERNALD = False
     _SIGMA_PRESETS = {}
+    _AOD_META = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
 
 # AERONET AOD comparison (Step 5 — Track 1 validation)
 try:
@@ -6684,9 +6686,8 @@ class Step5Page(ctk.CTkFrame):
                         df_aer_cmp.to_excel(xw, index=False, sheet_name="AERONET_comparison")
 
                 aod_df = res["AOD"]
-                meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
                 aod_vals = aod_df[[c for c in aod_df.columns
-                                   if c not in meta]].to_numpy(float).flatten()
+                                   if c not in _AOD_META]].to_numpy(float).flatten()
                 aod_mean = float(np.nanmean(aod_vals)) if aod_vals.size else float("nan")
 
                 self._res = res
@@ -6787,8 +6788,7 @@ class Step5Page(ctk.CTkFrame):
 
     def _plot_aod(self):
         aod_df = self._res["AOD"]
-        meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
-        cols = [c for c in aod_df.columns if c not in meta]
+        cols = [c for c in aod_df.columns if c not in _AOD_META]
         labels = [self._col_label(c) for c in cols]
         vals = aod_df[cols].to_numpy(float).flatten()
         x = np.arange(len(vals))
