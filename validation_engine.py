@@ -83,7 +83,7 @@ TOLERANCE_BANDS_PCT = (10.0, 20.0)
 # instrument (km, 30 m grid) -- the same axis as ours. Every MPL cloud within
 # CLOUD_TIME_WINDOW_MIN of the prototype time counts: the matched 5-min MPL
 # profile and its two neighbours. The Licel file time is the END of the
-# acquisition (header start/stop; 2401 shots at 10 Hz = 4 min before it), and
+# acquisition (header start/stop; 2401 shots at 20 Hz = 2 min before it), and
 # matching MPL at the file time gave the best shape agreement (lag 0 vs -5/-10/
 # -15 min on 2026-09-08/09/14/15). A +-10 min window pulled in a 210 m cloud
 # that reached the site 10 min after the 2026-09-09 00:15 profile, which is flat
@@ -93,6 +93,11 @@ CLOUD_TIME_WINDOW_MIN = 5.0
 CLOUD_BASE_MARGIN_M = 150.0
 # Fewer compared bins than this (= 300 m on the 30 m grid) -> not a valid profile.
 MIN_COMPARE_BINS = 10
+# Smallest Mini-MPL depolarization that counts as a measurement. By day (and in some night
+# profiles) the MPL writes ~1e-7, and dividing by it gave relative differences of millions
+# of percent (2026-09-17, 2026-09-23). A real volume δ never falls below the molecular
+# value (~0.004 at 532 nm), so anything under 0.001 is a placeholder, not a δ.
+MPL_DELTA_MIN = 0.001
 # Layer height. The Mini-MPL's own "pbls" is not the same quantity as ours: on a
 # cloudy night its detector sits on the cloud (2026-09-14: 18 of 24 profiles
 # within 300 m of the cloud base), and comparing our mixing-layer top against it
@@ -705,7 +710,8 @@ def run_validation(
         if proto["depol"] and mpl["depol"] and p_ts in proto["depol"] and m_ts in mpl["depol"]:
             p_dep = resample_to_grid(proto["depol_range_m"], proto["depol"][p_ts], r_grid)
             m_dep = mpl_depol_to_delta(mpl["depol"][m_ts])
-            dm = in_window & (r_grid < top_m) & np.isfinite(p_dep) & np.isfinite(m_dep) & (m_dep > 0)
+            dm = (in_window & (r_grid < top_m) & np.isfinite(p_dep) & np.isfinite(m_dep)
+                  & (m_dep >= MPL_DELTA_MIN))
             if dm.sum() >= 3:
                 dep_proto_cols[name] = np.where(dm, p_dep, np.nan)
                 dep_mpl_cols[name] = np.where(dm, m_dep, np.nan)
