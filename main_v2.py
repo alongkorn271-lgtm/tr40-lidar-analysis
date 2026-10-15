@@ -296,6 +296,30 @@ class PageHeader(ctk.CTkFrame):
             ).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
 
+def _norm_lower_troposphere(r, Z):
+    """Each profile (column) of Z ÷ its own max between the profile start and
+    depol_engine.NRB_NORM_MAX_RANGE_M (6 km) — how the prototype's NRB_cross_norm is
+    normalised — or ÷ the column's own max when r is unknown or the window is empty."""
+    try:
+        from depol_engine import NRB_NORM_MAX_RANGE_M as top
+    except Exception:
+        top = 6000.0
+    Z = np.asarray(Z, float)
+    if r is not None:
+        rr = np.asarray(r, float)
+        win = (rr >= NRB_MIN_RANGE_M) & (rr <= top)
+    else:
+        win = np.ones(Z.shape[0], bool)
+    out = np.full_like(Z, np.nan)
+    for j in range(Z.shape[1]):
+        y = Z[:, j]
+        w = win & np.isfinite(y)
+        mx = np.nanmax(y[w]) if w.any() else (np.nanmax(y) if np.isfinite(y).any() else np.nan)
+        if np.isfinite(mx) and mx > 0:
+            out[:, j] = y / mx
+    return out
+
+
 class FieldRow(ctk.CTkFrame):
     """Reusable label+entry row that lays children inline.
 
@@ -3600,7 +3624,7 @@ class Step4Page(ctk.CTkFrame):
             **theme.secondary_button_style(height=36, font=theme.F_SMALL),
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         ctk.CTkButton(
-            body, text="Save all 4 (Proto RTI · MPL RTI · ALT compare · RTI pair)",
+            body, text="Save all 4 × ∥ + ⊥ (Proto RTI · MPL RTI · RTI lines · RTI pair) + ALT compare",
             command=self.save_all_figures,
             **theme.primary_button_style(height=36, font=theme.F_SMALL),
         ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
@@ -3635,8 +3659,9 @@ class Step4Page(ctk.CTkFrame):
 
         # Hint
         ctk.CTkLabel(
-            body, text=("Save ALL builds picture-<date>/ with 'result summary' (4 whole-day "
-                        "figures) + prototype/MPL/NRB sets for every profile time. "
+            body, text=("Save ALL builds picture-<date>/ with 'result summary' (Proto RTI, MPL RTI, "
+                        "RTI lines and RTI pair, each parallel + perpendicular, and the ALT compare) "
+                        "+ prototype/MPL/NRB sets for every profile time. "
                         "Pick size & DPI once. Golden-ratio presets in the size list."),
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=440, justify="left",
@@ -4159,9 +4184,11 @@ class Step4Page(ctk.CTkFrame):
                 self._mpl_mats["NRB parallel (real)"] = Zco_real
             Zcr = _load_mpl_sheet("MPL_crosspol_nrb")
             if Zcr is not None:
-                mx = float(np.nanmax(Zcr)) if np.any(np.isfinite(Zcr)) else np.nan
-                if np.isfinite(mx) and mx > 0:
-                    self._mpl_mats["NRB perpendicular"] = Zcr / mx   # ÷ own max
+                # Each profile ÷ its own max in the lower troposphere, as the prototype's
+                # NRB_cross_norm is: one max over the whole day is a cloud or far-range
+                # spike, and it left the boundary layer at ~0 on the 0-1 scale.
+                self._mpl_mats["NRB perpendicular"] = _norm_lower_troposphere(
+                    r if len(r) == Zcr.shape[0] else None, Zcr)
                 self._mpl_mats["NRB perpendicular (real)"] = Zcr     # physical
             # Raw co/cross counts (physical) — for the MPL figure set.
             Zrp = _load_mpl_sheet("MPL_copol_raw")
@@ -4642,6 +4669,17 @@ class Step4Page(ctk.CTkFrame):
 
     def _apply_profile_source(self, *_):
         self.refresh_all()
+
+    def _mpl_time_for(self, i):
+        """Time of the Mini MPL profile mapped to prototype slot i (the nearest one
+        within ±'Max Δt'), or None when no MPL profile is that close."""
+        mi = self.match_idx
+        if mi is None or self.t_mpl is None or i >= len(mi) or mi[i] is None:
+            return None
+        try:
+            return pd.Timestamp(self.t_mpl[mi[i]])
+        except Exception:
+            return None
 
     def _mpl_channel_on_proto(self, ch):
         """Resample an MPL channel matrix onto the prototype (r, t) grid."""
@@ -5419,21 +5457,45 @@ class Step4Page(ctk.CTkFrame):
             ax.legend()
         return None
 
-    def _render_rti_lines_panel(self, fig, ax):
+    def _denoise_matrix(self, Z):
+        """Every profile of Z through the FFT low-pass ALT uses (Z itself when
+        pbl_engine is missing) — the perpendicular counterpart of Z_proto_den."""
+        if Z is None or not _HAS_PBL_DENOISE or self.r_proto is None:
+            return Z
+        r = np.asarray(self.r_proto, float)
+        out = np.array(Z, float, copy=True)
+        for i in range(out.shape[1]):
+            try:
+                out[:, i], _ = _pbl_denoise(r, np.asarray(Z[:, i], float),
+                                            _PBL_FC, _PBL_ORDER, _PBL_PAD)
+            except Exception:
+                pass
+        return out
+
+    def _render_rti_lines_panel(self, fig, ax, channel=None):
         """5th summary figure — the RTI drawn as LINES instead of a heatmap:
         each time slot's NRB profile is a vertical curve anchored at its own
         timestamp on the x-axis, deflecting rightward by the (normalised) NRB
         amplitude. Prototype (denoised) in teal, the nearest-sample MiniMPL in
         red, with the gap between them shaded — a compact 'small-multiples'
-        comparison of every profile across the day."""
+        comparison of every profile across the day.
+
+        channel="NRB parallel" / "NRB perpendicular" draws that channel of BOTH
+        datasets (the summary saves one of each); None keeps the live view
+        (denoised parallel prototype vs the selected Mini MPL channel)."""
         import matplotlib.dates as mdates
         from matplotlib.lines import Line2D
-        Zp = self.Z_proto_den if self.Z_proto_den is not None \
-            else self._proto_mats.get("NRB parallel")
+        if channel is None:
+            Zp = self.Z_proto_den if self.Z_proto_den is not None \
+                else self._proto_mats.get("NRB parallel")
+            Zm = self.Z_mpl_on_proto
+        else:
+            Zp = (self.Z_proto_den if channel == "NRB parallel" and self.Z_proto_den is not None
+                  else self._denoise_matrix(self._proto_mats.get(channel)))
+            Zm = self._mpl_channel_on_proto(channel)
         if Zp is None or self.r_proto is None:
             ax.text(0.5, 0.5, "no data", ha="center", va="center", transform=ax.transAxes)
             return
-        Zm = self.Z_mpl_on_proto
         r = np.asarray(self.r_proto, float)          # metres — same Y axis as the other RTIs
         ts = [pd.Timestamp(t) if not pd.isna(t) else None for t in (self.t_proto or [])]
         xnum = np.array([mdates.date2num(t.to_pydatetime()) if t is not None else np.nan
@@ -5488,7 +5550,8 @@ class Step4Page(ctk.CTkFrame):
         ax.set_xticks([xnum[i] for i in idxs])
         ax.set_xticklabels([labs[i] for i in idxs], rotation=30, ha="right")
         ax.set_xlabel(self.rti_xlabel_var.get())
-        ax.set_title(self._title_with_date("Prototype vs Mini MPL"), pad=8)
+        ax.set_title(self._title_with_date(
+            "Prototype vs Mini MPL" + (f" ({channel.split()[-1]})" if channel else "")), pad=8)
         ax.grid(True, axis="y", alpha=0.20)
         # Legend in the upper-left empty region (above the aerosol layer) with an
         # opaque box, so it never sits on top of the profile lines.
@@ -5531,11 +5594,19 @@ class Step4Page(ctk.CTkFrame):
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
+    # The whole-day summary is saved for both polarisation channels:
+    # (filename tag, word for the titles, matrix key in _proto_mats / _mpl_mats)
+    SUMMARY_CHANNELS = [("parallel", "parallel", "NRB parallel"),
+                        ("perpendicular", "perpendicular", "NRB perpendicular")]
+
     def save_all_figures(self, folder=None, size=None, announce=True):
-        """One round → 5 PNGs: Prototype RTI, Mini MPL RTI, ALT compare, the
-        side-by-side RTI pair, and the RTI-as-lines profile overlay (single
-        size/DPI prompt, one base name). When `folder` is given (batch mode) the
-        files land there as <date>_<suffix>, using `size` and no messagebox."""
+        """Whole-day summary for BOTH channels, parallel and perpendicular: the
+        Prototype RTI, the Mini MPL RTI, the side-by-side RTI pair and the
+        RTI-as-lines overlay of each (<suffix>_parallel / <suffix>_perpendicular),
+        plus the ALT compare once — the ALT does not depend on the channel. One
+        size/DPI prompt, one base name. When `folder` is given (batch mode) the
+        files land there as <date>_<suffix>, using `size` and no messagebox.
+        A channel a workbook does not carry is skipped and listed."""
         if self.Z_proto is None:
             if announce:
                 messagebox.showinfo("No data", "Load Prototype first.")
@@ -5555,68 +5626,96 @@ class Step4Page(ctk.CTkFrame):
                 defaultextension=ext,
                 filetypes=[("TIFF (CMYK)", "*.tif")] if ext == ".tif" else [("PNG", "*.png")],
                 initialfile=(f"{date_tag}{ext}" if date_tag else None),
-                title="Base name — 5 files saved with suffixes")
+                title="Base name — 9 files saved with suffixes (parallel + perpendicular)")
             if not base:
                 return
             stem = os.path.splitext(base)[0]
-        written = []
-        # 1-3: isolate each stacked panel and save
-        panels = [
-            ("prototype_rti", (True,  False, False, False, False, False, False)),
-            ("mpl_rti",       (False, True,  False, False, False, False, False)),
-            ("alt_compare",   (False, False, False, True,  False, False, False)),
-        ]
+        written: List[str] = []
+        missing: List[str] = []
         vars_ = (self.show_proto_var, self.show_mpl_var, self.show_profile_var,
                  self.show_alt_compare_var, self.show_cloud_panel_var,
                  self.show_rti_lines_var, self.show_snr_var)
-        saved = tuple(v.get() for v in vars_)
+        only = {"proto": (True, False, False, False, False, False, False),
+                "mpl":   (False, True, False, False, False, False, False),
+                "alt":   (False, False, False, True, False, False, False)}
+        saved_vis = tuple(v.get() for v in vars_)
+        saved_src = (self.proto_rti_source.get(), self.mpl_rti_source.get())
+        saved_titles = (self.title_rti_proto_var.get(), self.title_rti_mpl_var.get())
         orig = self.fig.get_size_inches()
-        try:
+
+        def panel(cfg, name):
+            """Show one stacked panel alone at the chosen size and save it."""
+            for v, val in zip(vars_, cfg):
+                v.set(val)
             self.fig.set_size_inches(w, h)
-            for suffix, cfg in panels:
-                for v, val in zip(vars_, cfg):
-                    v.set(val)
-                self.refresh_all()
-                with plt.rc_context(self._paper_rc()):
-                    fp = self._savefig(self.fig, f"{stem}_{suffix}{ext}", dpi)
-                written.append(fp)
+            self.refresh_all()
+            with plt.rc_context(self._paper_rc()):
+                written.append(self._savefig(self.fig, f"{stem}_{name}{ext}", dpi))
+
+        def wide(name, draw):
+            """A double-width figure (each panel keeps the chosen aspect)."""
+            with plt.rc_context(self._paper_rc()):
+                fig = plt.Figure(figsize=(w * 2, h))
+                draw(fig)
+                written.append(self._savefig(fig, f"{stem}_{name}{ext}", dpi))
+
+        try:
+            for tag, word, key in self.SUMMARY_CHANNELS:
+                has_p, has_m = key in self._proto_mats, key in self._mpl_mats
+                if not (has_p and has_m):
+                    missing.append(f"{word}: " + ", ".join(
+                        n for n, ok in (("prototype", has_p), ("Mini MPL", has_m)) if not ok))
+                if not (has_p or has_m):
+                    continue
+                # both datasets on this channel, as the two channel dropdowns would set them
+                if has_p:
+                    self.proto_rti_source.set(key); self.Z_proto = self._proto_mats[key]
+                if has_m:
+                    self.mpl_rti_source.set(key); self.Z_mpl = self._mpl_mats[key]
+                    self.align_and_refresh()             # Mini MPL resampled onto the prototype grid
+                self.title_rti_proto_var.set(f"{saved_titles[0]} ({word})".strip())
+                self.title_rti_mpl_var.set(f"{saved_titles[1]} ({word})".strip())
+                if has_p:
+                    panel(only["proto"], f"prototype_rti_{tag}")
+                if has_m:
+                    panel(only["mpl"], f"mpl_rti_{tag}")
+                if has_p and has_m:
+                    def pair(fig):
+                        ax1 = fig.add_subplot(121); ax2 = fig.add_subplot(122)
+                        fig.subplots_adjust(wspace=0.14, left=0.06, right=0.96)
+                        self._render_rti_panel(fig, ax1, self.Z_mpl_on_proto,
+                                               self.title_rti_mpl_var.get(), "mpl")
+                        self._render_rti_panel(fig, ax2, self.Z_proto,
+                                               self.title_rti_proto_var.get(), "proto")
+
+                    def lines(fig, key=key):
+                        ax = fig.add_subplot(111)
+                        fig.subplots_adjust(left=0.06, right=0.98, bottom=0.16, top=0.92)
+                        self._render_rti_lines_panel(fig, ax, channel=key)
+                    wide(f"rti_pair_{tag}", pair)
+                    wide(f"rti_lines_{tag}", lines)
+            panel(only["alt"], "alt_compare")
         except Exception as e:
             messagebox.showerror("Error", str(e))
         finally:
-            for v, val in zip(vars_, saved):
+            for v, val in zip(vars_, saved_vis):
                 v.set(val)
+            self.title_rti_proto_var.set(saved_titles[0]); self.title_rti_mpl_var.set(saved_titles[1])
+            self.proto_rti_source.set(saved_src[0]); self.mpl_rti_source.set(saved_src[1])
+            if self._proto_mats:
+                self.Z_proto = self._proto_mats.get(saved_src[0], self.Z_proto)
+            if self._mpl_mats:
+                self.Z_mpl = self._mpl_mats.get(saved_src[1], self.Z_mpl)
             self.fig.set_size_inches(orig)
-            self.refresh_all()
+            self.align_and_refresh()
             self.canvas.draw_idle()
-        # 4: side-by-side RTI pair — DOUBLE the width so EACH panel keeps the
-        #    chosen (golden) aspect; extra wspace stops the colorbar/label overlap.
-        try:
-            with plt.rc_context(self._paper_rc()):
-                fig = plt.Figure(figsize=(w * 2, h))
-                ax1 = fig.add_subplot(121); ax2 = fig.add_subplot(122)
-                fig.subplots_adjust(wspace=0.14, left=0.06, right=0.96)
-                self._render_rti_panel(fig, ax1, self.Z_mpl_on_proto,
-                                       self.title_rti_mpl_var.get(), "mpl")
-                self._render_rti_panel(fig, ax2, self.Z_proto,
-                                       self.title_rti_proto_var.get(), "proto")
-                fp = self._savefig(fig, f"{stem}_rti_pair{ext}", dpi)
-            written.append(fp)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-        # 5: RTI-as-lines — stacked vertical NRB profiles at each timestamp
-        #    (Prototype denoised vs nearest-sample MiniMPL). Wide like the pair.
-        try:
-            with plt.rc_context(self._paper_rc()):
-                fig = plt.Figure(figsize=(w * 2, h))
-                ax = fig.add_subplot(111)
-                fig.subplots_adjust(left=0.06, right=0.98, bottom=0.16, top=0.92)
-                self._render_rti_lines_panel(fig, ax)
-                fp = self._savefig(fig, f"{stem}_rti_lines{ext}", dpi)
-            written.append(fp)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
+        if missing:
+            self._log("summary: no " + "; ".join(missing) + " channel in the workbook — skipped")
         if written and announce:
-            messagebox.showinfo(f"Saved {len(written)} images", "\n".join(written))
+            messagebox.showinfo(f"Saved {len(written)} images",
+                                "\n".join(written)
+                                + ("\n\nSkipped (channel not in the workbook): " + "; ".join(missing)
+                                   if missing else ""))
         return written
 
     def save_profile_png(self):
@@ -5681,6 +5780,15 @@ class Step4Page(ctk.CTkFrame):
             if announce:
                 messagebox.showinfo("No selection", "Select at least one time.")
             return
+        # MPL figures only for the times the Mini MPL is mapped to (its nearest
+        # profile within ±Max Δt): a prototype time with no MPL profile gets none.
+        sel = [i for i in sel if self._mpl_time_for(i) is not None]
+        if not sel:
+            if announce:
+                messagebox.showinfo("No Mini MPL profile",
+                                    "No Mini MPL profile is mapped to the selected time(s) "
+                                    f"(within ±{self.max_dt_min_var.get()} min).")
+            return 0
         if folder is None:
             folder = filedialog.askdirectory(title="Folder to save MPL figures")
             if not folder:
@@ -5704,6 +5812,9 @@ class Step4Page(ctk.CTkFrame):
                     if getattr(self, "proto_date", None) is not None else "")
         _times = [self.t_labels_hhmm[i] for i in sel if i < len(self.t_labels_hhmm)]
         tt = _times[0] if len(_times) == 1 else (f"{_times[0]}-{_times[-1]}" if _times else "")
+        # the MPL's own time of each mapped profile, shown beside the prototype time
+        _mt = [f"{self._mpl_time_for(i):%H:%M}" for i in sel]
+        tt += " · MPL " + (_mt[0] if len(_mt) == 1 else f"{_mt[0]}-{_mt[-1]}")
         saved = (self.profile_source.get(), self.profile_channels.get(), self.mpl_rti_source.get())
         r = self.r_proto
         n = 0
@@ -5727,7 +5838,7 @@ class Step4Page(ctk.CTkFrame):
                         y = Z[:, idx]; m = np.isfinite(y)
                         if m.any():
                             ax.plot(r[m], y[m], lw=1.6,
-                                    label=f"{lbl} {self.t_labels_hhmm[idx]}")
+                                    label=f"{lbl} {self._mpl_time_for(idx):%H:%M}")
                 ax.set_xlabel(self.prof_xlabel_var.get())
                 # Raw channels are the MPL photon count rate (counts/us); the NRB
                 # channels are the normalised 0-1 backscatter.
@@ -5876,6 +5987,10 @@ class Step4Page(ctk.CTkFrame):
                 for idx in sel:
                     if idx >= len(self.t_labels_hhmm):
                         continue
+                    # a comparison needs the Mini MPL profile mapped to this time
+                    mt = self._mpl_time_for(idx)
+                    if mt is None:
+                        continue
                     thm = self.t_labels_hhmm[idx]
                     fig = plt.Figure(figsize=(w, h), facecolor=theme.CARD_BG)
                     ax = fig.add_subplot(111)
@@ -5887,11 +6002,12 @@ class Step4Page(ctk.CTkFrame):
                     if mpl_Z is not None and idx < mpl_Z.shape[1]:
                         y = mpl_Z[:, idx]; m = np.isfinite(y)
                         if m.any():
-                            ax.plot(r[m], y[m], label=f"Mini MPL {thm}", **self._line_style("mpl"))
+                            ax.plot(r[m], y[m], label=f"Mini MPL {mt:%H:%M}", **self._line_style("mpl"))
                     ax.set_xlabel(self.prof_xlabel_var.get())
                     ax.set_ylabel(self.prof_ylabel_var.get())
                     ax.set_title(
-                        f"Prototype{den_tag} vs Mini MPL · NRB {chan} · {date_str} ({thm})".strip(),
+                        f"Prototype{den_tag} vs Mini MPL · NRB {chan} · {date_str} "
+                        f"({thm} · MPL {mt:%H:%M})".strip(),
                         pad=10)
                     ax.grid(True, alpha=0.25)
                     if ax.has_data():
@@ -5916,10 +6032,10 @@ class Step4Page(ctk.CTkFrame):
         """One button → a full dated picture archive on disk:
 
             picture-<date>/
-              result summary <date>/   4 whole-day figures (Save all 4)
+              result summary <date>/   whole-day figures, parallel + perpendicular (Save all 4)
               prototype set/           per-profile-time prototype signals
-              MPL set/                 per-profile-time MPL figures
-              NRB compare/             per-profile-time Prototype vs MPL
+              MPL set/                 per-profile-time MPL figures (times the MPL is mapped to)
+              NRB compare/             per-profile-time Prototype vs MPL (same times)
 
         Asks ONCE for a parent folder + size/DPI. The result-summary set is the
         whole-day overview (selection-independent → saved once). The three profile
@@ -5937,8 +6053,23 @@ class Step4Page(ctk.CTkFrame):
         dlg = FigsizeDialog(self.winfo_toplevel())
         if dlg.result is None:
             return
-        size = dlg.result
         root = Path(parent) / f"picture-{date_tag}"
+        counts = self.save_archive(root, dlg.result)
+        n_unmatched = counts.pop("times without MPL", 0)
+        lines = [f"{name}: {c} figures"
+                 + ("  (skipped — data not loaded)" if not c and name != "result summary" else "")
+                 for name, c in counts.items()]
+        if n_unmatched:
+            lines.append(f"{n_unmatched} prototype time(s) have no Mini MPL profile within "
+                         f"±{self.max_dt_min_var.get()} min — no MPL / compare figure for them")
+        self._log(f"Saved full picture archive -> {root}")
+        messagebox.showinfo("Saved all", f"Saved to:\n{root}\n\n" + "\n".join(lines))
+
+    def save_archive(self, root, size) -> Dict[str, int]:
+        """What Save ALL writes, without its dialogs: the result summary and the three
+        per-time sets into *root*, at size = (w, h, dpi). Returns figures per set."""
+        root = Path(root)
+        date_tag = self._date_tag_for_filename() or "unknown-date"
         summary  = root / f"result summary {date_tag}"
         proto_dir = root / "prototype set"
         mpl_dir   = root / "MPL set"
@@ -5969,11 +6100,10 @@ class Step4Page(ctk.CTkFrame):
             for i in saved_sel:
                 self.time_list.selection_set(i)
             self.refresh_all()
-        lines = [f"{name}: {c} figures"
-                 + ("  (skipped — data not loaded)" if not c and name != "result summary" else "")
-                 for name, c in counts.items()]
-        self._log(f"Saved full picture archive -> {root}")
-        messagebox.showinfo("Saved all", f"Saved to:\n{root}\n\n" + "\n".join(lines))
+        # prototype times no Mini MPL profile is mapped to: no MPL / compare figure for them
+        counts["times without MPL"] = sum(self._mpl_time_for(i) is None
+                                          for i in range(len(self.t_labels_hhmm)))
+        return counts
 
 
 # ═════════════════════════════════════════════════════════════════════════════
