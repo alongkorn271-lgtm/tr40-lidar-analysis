@@ -169,6 +169,19 @@ try:
 except Exception:
     _HAS_RAWQC = False
 
+# One folder per local day, <root>/<YYYY-MM-DD>/{raw, mpl, out} (Step 1 builds it),
+# and the DCT-04 experiment report that Raw QC writes beside its check sheet
+try:
+    import day_folder as _dayf
+    _HAS_DAYF = True
+except Exception:
+    _HAS_DAYF = False
+try:
+    import experiment_log_sheet as _els
+    _HAS_ELS = True
+except Exception:
+    _HAS_ELS = False
+
 # Matplotlib (Step 2 + Step 4 plots)
 import matplotlib
 matplotlib.use("TkAgg")
@@ -195,6 +208,8 @@ class AppState:
         self.rawqc_output: Optional[str] = None
         self.rawqc_df: Optional[pd.DataFrame] = None
         self.rawqc_folder: Optional[str] = None
+        # The day folder Step 1 set up (<root>/<YYYY-MM-DD> holding raw/ mpl/ out/)
+        self.day_folder: Optional[str] = None
         self._cbs: List[Callable] = []
 
     def register_cb(self, fn: Callable):
@@ -225,6 +240,10 @@ class AppState:
 
     def set_rawqc(self, p: str, df: pd.DataFrame, folder: str):
         self.rawqc_output, self.rawqc_df, self.rawqc_folder = p, df, folder
+        self._notify()
+
+    def set_day_folder(self, p: str):
+        self.day_folder = p
         self._notify()
 
 
@@ -318,6 +337,27 @@ def _norm_lower_troposphere(r, Z):
         if np.isfinite(mx) and mx > 0:
             out[:, j] = y / mx
     return out
+
+
+def _autowrap(label, margin: int = 6, minimum: int = 120):
+    """Wrap a label's text at the width the layout gives it (grid it sticky="ew").
+    The <Configure> width is in screen pixels and wraplength in unscaled ones.
+
+    Bound on the label's outer frame: CTkLabel.bind() would also bind its inner canvas
+    and tk.Label, whose widths differ, and the two would reset wraplength forever."""
+    def on(e):
+        try:
+            s = ctk.ScalingTracker.get_widget_scaling(label)
+        except Exception:
+            s = 1.0
+        w = max(minimum, int(e.width / s) - margin)
+        try:
+            if label.cget("wraplength") != w:
+                label.configure(wraplength=w)
+        except Exception:
+            pass
+    tk.Misc.bind(label, "<Configure>", on, "+")
+    return label
 
 
 class FieldRow(ctk.CTkFrame):
@@ -615,6 +655,15 @@ class Step1Page(ctk.CTkFrame):
         self._copol_df: Optional[pd.DataFrame] = None
         self._crosspol_norm_df: Optional[pd.DataFrame] = None
         self._rti_cbar = None
+        # Day folder: <root>/<YYYY-MM-DD>/{raw, mpl, out}, built before the run
+        self.organize = tk.BooleanVar(value=_HAS_DAYF)
+        self.day_root = tk.StringVar()
+        self.raw_src = tk.StringVar()
+        self.org_mode = tk.StringVar(value="Copy")
+        self._auto_root = ""   # last root / output filled in by the page, so a hand-set one is kept
+        self._auto_out = ""
+        for v in (self.date, self.day_root, self.organize):
+            v.trace_add("write", lambda *_: self._refresh_auto_out())
 
         # Layout
         self.grid_columnconfigure(0, weight=2)
@@ -631,14 +680,16 @@ class Step1Page(ctk.CTkFrame):
         header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
 
         # ── Left column (form) ─────────────────────────────────────────────
-        left = ctk.CTkFrame(self, fg_color="transparent")
+        # scrollable: with the day-folder card the form is taller than a small window
+        left = ctk.CTkScrollableFrame(self, fg_color="transparent")
         left.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
         left.grid_columnconfigure(0, weight=1)
 
-        self._build_input_card(left).grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        self._build_param_card(left).grid(row=1, column=0, sticky="ew", pady=(0, 12))
-        self._build_output_card(left).grid(row=2, column=0, sticky="ew", pady=(0, 12))
-        self._build_run_card(left).grid(row=3, column=0, sticky="ew")
+        self._build_input_card(left).grid(row=0, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_day_card(left).grid(row=1, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_param_card(left).grid(row=2, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_output_card(left).grid(row=3, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_run_card(left).grid(row=4, column=0, sticky="ew", padx=(0, 6))
 
         # ── Right column (console) ─────────────────────────────────────────
         right = ctk.CTkFrame(self, fg_color="transparent")
@@ -661,7 +712,7 @@ class Step1Page(ctk.CTkFrame):
         body = card.body
 
         ctk.CTkLabel(
-            body, text="Folder containing MPL CSV files",
+            body, text="Folder with the Mini-MPL files (.nc or CSV)",
             font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY, anchor="w",
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
 
@@ -674,11 +725,56 @@ class Step1Page(ctk.CTkFrame):
         ).grid(row=1, column=1)
         body.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
-            body, text="Filenames must contain YYYYMMDDHHMM (12 digits)",
-            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        _autowrap(ctk.CTkLabel(
+            body, text="Filenames must contain YYYYMMDDHHMM (12 digits) · .nc names are UTC, local = UTC+7",
+            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w", justify="left",
+        )).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
+        return card
+
+    def _build_day_card(self, parent) -> Card:
+        """Where the day's data and products go: <root>/<YYYY-MM-DD>/raw · mpl · out."""
+        card = Card(parent, title="Day folder", icon="🗂️")
+        body = card.body
+        body.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkCheckBox(
+            body, text="Organize into a day folder (raw · mpl · out)",
+            variable=self.organize, command=self._on_organize_toggle,
+            font=theme.F_SMALL, text_color=theme.TEXT_PRIMARY,
+            fg_color=theme.ORANGE, hover_color=theme.ORANGE_HOVER,
+            border_color=theme.BORDER, checkmark_color="#fff",
+            corner_radius=4, border_width=2,
+            state="normal" if _HAS_DAYF else "disabled",
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+
+        rows = [("Root — the folder that holds the day folders", self.day_root, self.pick_root),
+                ("Licel raw folder to sort into raw/ (optional)", self.raw_src, self.pick_raw_src)]
+        for k, (label, var, cmd) in enumerate(rows):
+            _autowrap(ctk.CTkLabel(body, text=label, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
+                                   anchor="w", justify="left")).grid(
+                row=1 + 2 * k, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+            ctk.CTkEntry(body, textvariable=var, **theme.input_style()).grid(
+                row=2 + 2 * k, column=0, sticky="ew", padx=(0, 8))
+            ctk.CTkButton(body, text="Browse…", command=cmd, width=100,
+                          **theme.secondary_button_style()).grid(row=2 + 2 * k, column=1)
+
+        mode = ctk.CTkFrame(body, fg_color="transparent")
+        mode.grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ctk.CTkLabel(mode, text="Files:", font=theme.F_SMALL,
+                     text_color=theme.TEXT_SECONDARY).pack(side="left", padx=(0, 6))
+        ctk.CTkSegmentedButton(
+            mode, values=["Copy", "Move"], variable=self.org_mode, font=theme.F_SMALL,
+            selected_color=theme.ORANGE, selected_hover_color=theme.ORANGE_HOVER,
+        ).pack(side="left")
+        _autowrap(ctk.CTkLabel(
+            body,
+            text=("<root>/<YYYY-MM-DD>/raw · mpl · out. Every file goes to the folder of its own local "
+                  "date — one UTC folder of MPL files fills two days (00:00–06:55 lands in the next "
+                  "day's mpl/). Files already in place are skipped and nothing is overwritten; each copy "
+                  "or move is logged in <root>/_manifest-organize.csv. The output below goes to <day>/out/."),
+            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w", justify="left",
+        )).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         return card
 
     def _build_param_card(self, parent) -> Card:
@@ -827,13 +923,62 @@ class Step1Page(ctk.CTkFrame):
         self.console.log(msg)
 
     def pick_folder(self):
-        p = filedialog.askdirectory(title="Select MPL CSV folder")
-        if not p:
-            return
+        p = filedialog.askdirectory(title="Select the Mini-MPL folder")
+        if p:
+            self._on_folder_picked(p)
+
+    def _on_folder_picked(self, p: str):
         self.folder.set(p)
         self._log(f"Folder: {p}")
-        self.out_path.set(str(Path(p) / "rmin-rmax.xlsx"))
-        self._log(f"Output: {self.out_path.get()}")
+        if _HAS_DAYF:
+            # one UTC folder of MPL files spans two local days: say so, and preset the
+            # Date to the day most of the files belong to (the user can still change it)
+            days = _dayf.local_dates(p, "mpl")
+            if days:
+                self._log("Local dates in this folder: "
+                          + ", ".join(f"{d} ({n} files)" for d, n in days.items()))
+                if not self.date.get().strip():
+                    best = max(days, key=lambda d: (days[d], d))
+                    self.date.set(best)
+                    self._log(f"Date set to {best} — change it to process another day")
+            if not self.day_root.get().strip() or self.day_root.get().strip() == self._auto_root:
+                self._auto_root = str(_dayf.infer_root(p))
+                self.day_root.set(self._auto_root)
+        self._refresh_auto_out()
+        if self.out_path.get():
+            self._log(f"Output: {self.out_path.get()}")
+
+    def pick_root(self):
+        p = filedialog.askdirectory(title="Folder that holds the day folders (YYYY-MM-DD)")
+        if p:
+            self.day_root.set(p)
+
+    def pick_raw_src(self):
+        p = filedialog.askdirectory(title="Licel raw folder to sort into the day folders")
+        if p:
+            self.raw_src.set(p)
+
+    def _on_organize_toggle(self):
+        self._refresh_auto_out()
+
+    def _set_auto_out(self, p: str):
+        self.out_path.set(p)
+        self._auto_out = p
+
+    def _refresh_auto_out(self):
+        """Keep the output path on its default (<day>/out/MPL-<date>.xlsx, or
+        <folder>/rmin-rmax.xlsx without a day folder) until the user picks one."""
+        cur = self.out_path.get().strip()
+        if cur and cur != self._auto_out:
+            return
+        new = ""
+        day, root = self.date.get().strip(), self.day_root.get().strip()
+        if self.organize.get() and _HAS_DAYF:
+            if root and _dayf.DAY_RE.match(day):
+                new = str(Path(root) / day / "out" / f"MPL-{day}.xlsx")
+        elif self.folder.get().strip():
+            new = str(Path(self.folder.get().strip()) / "rmin-rmax.xlsx")
+        self._set_auto_out(new)
 
     def pick_output(self):
         out = filedialog.asksaveasfilename(
@@ -844,15 +989,48 @@ class Step1Page(ctk.CTkFrame):
             self.out_path.set(out)
             self._log(f"Output: {out}")
 
+    def _organize_day(self, src: Path, root: Path, date_text: str, raw_src: str, mode: str) -> Path:
+        """Sort the MPL files of *src* (and the Licel files of *raw_src*) into
+        <root>/<local date>/mpl|raw and return the day folder of the date to process."""
+        target_date, _ = _s1_collect_actual_files(src, date_text, "")   # the Date, or the only date
+        day = target_date.strftime("%Y-%m-%d")
+        dayd = _dayf.ensure_day(root, day)
+        self._safe(self._log, f"Day folder: {dayd}  ({mode} · files already in place are skipped)")
+        jobs = [("MPL", "mpl", src)] + ([("raw", "raw", Path(raw_src))] if raw_src else [])
+        for what, kind, folder in jobs:
+            counts = _dayf.apply(_dayf.plan(folder, root, kind), root, mode=mode,
+                                 log=lambda m: self._safe(self._log, m))
+            if not counts:
+                self._safe(self._log, f"   {what}: no {what} files in {folder}")
+            for d, c in counts.items():
+                self._safe(self._log, f"   {what} → {d}/{kind}: {c['new']} new, {c['same']} already there"
+                           + (f" ({c['dup']} identical copies left in the source)"
+                              if mode == "move" and c.get("dup") else "")
+                           + (f", {c['conflict']} left alone (a different file has that name)"
+                              if c["conflict"] else "") + ("" if d == day else "  (another day)"))
+        return dayd
+
     def run(self):
         folder = self.folder.get().strip()
         out_path = self.out_path.get().strip()
+        organize = bool(self.organize.get()) and _HAS_DAYF
+        root = self.day_root.get().strip()
+        raw_src = self.raw_src.get().strip()
+        mode = "move" if self.org_mode.get() == "Move" else "copy"
         if not folder or not os.path.isdir(folder):
             messagebox.showerror("Error", "Please choose a valid folder.")
             return
-        if not out_path:
+        if organize and not root:
+            messagebox.showerror("Error", "Choose the root folder that holds the day folders.")
+            return
+        if organize and raw_src and not os.path.isdir(raw_src):
+            messagebox.showerror("Error", "The Licel raw folder does not exist.")
+            return
+        if not organize and not out_path:
             messagebox.showerror("Error", "Please choose an output path.")
             return
+        # an output the page filled in follows the day; one the user chose stays
+        auto_out = organize and (not out_path or out_path == self._auto_out)
         try:
             float(self.delta_m.get())
             _parse_hhmm_text(self.start_time.get(), field_name="Start time")
@@ -869,9 +1047,20 @@ class Step1Page(ctk.CTkFrame):
         delta = float(self.delta_m.get())
 
         def worker():
+            nonlocal out_path
             try:
+                work = Path(folder)
+                if organize:
+                    dayd = self._organize_day(work, Path(root), self.date.get().strip(), raw_src, mode)
+                    work = dayd / "mpl"
+                    if auto_out:
+                        out_path = str(dayd / "out" / f"MPL-{dayd.name}.xlsx")
+                        self._safe(self._set_auto_out, out_path)
+                    self._safe(self.app_state.set_day_folder, str(dayd))
+                elif _HAS_DAYF and _dayf.day_of(work) is not None:
+                    self._safe(self.app_state.set_day_folder, str(_dayf.day_of(work)))
                 target_date, ordered = _s1_collect_actual_files(
-                    Path(folder), self.date.get().strip(), self.start_time.get().strip(),
+                    work, self.date.get().strip(), self.start_time.get().strip(),
                 )
                 stamps = [ts for ts, _ in ordered]
                 interval_min = _infer_interval_minutes(stamps)
@@ -1062,6 +1251,7 @@ class Step1Page(ctk.CTkFrame):
                     raw_perp_df = _raw_df(mpl_raw_perp)
 
                 outp = Path(out_path)
+                outp.parent.mkdir(parents=True, exist_ok=True)
                 with pd.ExcelWriter(outp, engine="openpyxl") as xw:
                     df.to_excel(xw, index=False, sheet_name="rmin-rmax")
                     copol_df.to_excel(xw, index=False, sheet_name="copol_nrb_norm")
@@ -7153,7 +7343,8 @@ class Step6Page(ctk.CTkFrame):
             self.channel_mode.set("2-PMT file (par+perp)")
             self._on_channel_mode_change()
             if not self.out_path.get().strip():
-                self.out_path.set(str(Path(folder) / "Depol-output.xlsx"))
+                self.out_path.set(str(_dayf.default_output(folder, "NRB", "Depol-output.xlsx")
+                                      if _HAS_DAYF else Path(folder) / "Depol-output.xlsx"))
 
     # ── Backend missing fallback ───────────────────────────────────────────
     def _build_missing_view(self):
@@ -7963,7 +8154,9 @@ class Step6Page(ctk.CTkFrame):
         if sync_out and not self.cross_folder.get().strip():
             self.cross_folder.set(picked)
         if sync_out and not self.out_path.get().strip():
-            self.out_path.set(str(out_dir / "Depol-output.xlsx"))
+            # inside a day folder: <day>/out/NRB-<date>.xlsx, the name the other steps expect
+            self.out_path.set(str(_dayf.default_output(picked, "NRB", "Depol-output.xlsx")
+                                  if _HAS_DAYF else out_dir / "Depol-output.xlsx"))
 
     def _pick_folder(self, var, sync_out=False):
         p = filedialog.askdirectory(title="Select folder")
@@ -9761,10 +9954,15 @@ class RawQCPage(ctk.CTkFrame):
         self.plan_hv_perp = tk.StringVar(value="750")   # perpendicular (PMT 2 / TR1)
         self.plan_alt = tk.StringVar(value="15")
         self.out_path = tk.StringVar()
+        self.conditions = tk.StringVar()     # the report's Testing Conditions (blank = date · case · plan)
         self.view = tk.StringVar(value=self.VIEWS[0])
         self.progress = tk.DoubleVar(value=0.0)
         self._df: Optional[pd.DataFrame] = None
         self._summary: Optional[pd.DataFrame] = None
+        self._report_path: Optional[str] = None
+        self._auto_folder = ""   # values the page filled in itself, so a hand-chosen one is kept
+        self._auto_out = ""
+        app_state.register_cb(self._on_state)
 
         if not _HAS_RAWQC:
             self.grid_columnconfigure(0, weight=1)
@@ -9790,7 +9988,11 @@ class RawQCPage(ctk.CTkFrame):
         paned.grid(row=1, column=0, sticky="nsew")
         left_pane = tk.Frame(paned, bg=theme.APP_BG, bd=0, highlightthickness=0)
         left_pane.grid_columnconfigure(0, weight=1); left_pane.grid_rowconfigure(0, weight=1)
-        paned.add(left_pane, minsize=360, width=470, stretch="always")
+        try:   # a plain tk pane is sized in screen pixels: follow the display scaling like the CTk widgets
+            s = ctk.ScalingTracker.get_widget_scaling(self)
+        except Exception:
+            s = 1.0
+        paned.add(left_pane, minsize=int(360 * s), width=int(470 * s), stretch="always")
         left = ctk.CTkScrollableFrame(left_pane, fg_color="transparent")
         left.grid(row=0, column=0, sticky="nsew")
         left.grid_columnconfigure(0, weight=1)
@@ -9806,12 +10008,12 @@ class RawQCPage(ctk.CTkFrame):
         self._build_result_card(right_pane).grid(row=0, column=0, sticky="nsew")
 
     def _label(self, parent, text, row, pady=(0, 0)):
-        ctk.CTkLabel(parent, text=text, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
-                     anchor="w").grid(row=row, column=0, sticky="w", pady=pady)
+        _autowrap(ctk.CTkLabel(parent, text=text, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
+                               anchor="w", justify="left")).grid(row=row, column=0, sticky="ew", pady=pady)
 
     def _note(self, parent, text, row, pady=(4, 0)):
-        ctk.CTkLabel(parent, text=text, font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
-                     justify="left", wraplength=420).grid(row=row, column=0, sticky="w", pady=pady)
+        _autowrap(ctk.CTkLabel(parent, text=text, font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
+                               justify="left", wraplength=420)).grid(row=row, column=0, sticky="ew", pady=pady)
 
     def _build_io_card(self, parent) -> "Card":
         card = Card(parent, title="Raw data & plan", icon="🩺")
@@ -9841,8 +10043,14 @@ class RawQCPage(ctk.CTkFrame):
         self._note(body, "The header of every file is compared with this plan (criterion A2); "
                          "A1 needs ≥ 95 % of the planned shots.", 5)
 
-        self._label(body, "Check sheet (.xlsx) — blank = RawQC-<date>.xlsx in the raw folder", 6, pady=(10, 0))
-        r2 = ctk.CTkFrame(body, fg_color="transparent"); r2.grid(row=7, column=0, sticky="ew", pady=(2, 0))
+        self._label(body, "Testing conditions for the report (optional — blank = date · case · plan)", 6,
+                    pady=(10, 0))
+        ctk.CTkEntry(body, textvariable=self.conditions, **theme.input_style()).grid(
+            row=7, column=0, sticky="ew", pady=(2, 0))
+
+        self._label(body, "Check sheet (.xlsx) — blank = RawQC-<date>.xlsx in the day's out/ "
+                          "(or the raw folder)", 8, pady=(10, 0))
+        r2 = ctk.CTkFrame(body, fg_color="transparent"); r2.grid(row=9, column=0, sticky="ew", pady=(2, 0))
         r2.grid_columnconfigure(0, weight=1)
         ctk.CTkEntry(r2, textvariable=self.out_path, **theme.input_style()).grid(row=0, column=0, sticky="ew", padx=(0, 8))
         ctk.CTkButton(r2, text="Save As…", width=90, command=self._pick_output,
@@ -9850,7 +10058,11 @@ class RawQCPage(ctk.CTkFrame):
         self._note(body, "Criteria, limits, reasons and references are on the sheet 'เกณฑ์ (Criteria)'. "
                          "Night = 19:00–05:30; SNR per 30 m; files under 1500 shots only count for A1. "
                          "Nothing is removed here — Step 3 attaches the verdicts to its QC sheet and "
-                         "Validation can drop profiles that FAIL chosen criteria.", 8, pady=(8, 0))
+                         "Validation can drop profiles that FAIL chosen criteria.", 10, pady=(8, 0))
+        self._note(body, "The experiment report DCT-04-Log-<date>.xlsx (summary + per-file log) is saved "
+                         "beside the check sheet. What you type into its yellow cells, a corrected HV, the "
+                         "block descriptions and your notes are kept when Raw QC runs again (the previous "
+                         "copy goes to _backup/).", 11, pady=(4, 0))
         return card
 
     def _build_run_card(self, parent) -> "Card":
@@ -9868,6 +10080,8 @@ class RawQCPage(ctk.CTkFrame):
         self.status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ctk.CTkButton(body, text="Open check sheet", command=self._open_sheet,
                       **theme.ghost_button_style(width=150, height=30)).grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ctk.CTkButton(body, text="Open report", command=self._open_report,
+                      **theme.ghost_button_style(width=150, height=30)).grid(row=3, column=0, sticky="w", pady=(4, 0))
         return card
 
     def _build_result_card(self, parent) -> "Card":
@@ -9989,6 +10203,12 @@ class RawQCPage(ctk.CTkFrame):
     def _safe(self, fn, *a, **kw): self.after(0, lambda: fn(*a, **kw))
     def _safe_log(self, msg): self._safe(self._log, msg)
 
+    def _set_outputs(self, out: str, report: Optional[str], auto: bool):
+        self.out_path.set(out)
+        self._auto_out = out if auto else ""
+        if report:
+            self._report_path = report
+
     def _apply_preset(self, name):
         p = self.PRESETS.get(name)
         if not p:
@@ -10018,6 +10238,27 @@ class RawQCPage(ctk.CTkFrame):
         else:
             messagebox.showinfo("Open", "Run Raw QC first — no check sheet yet.")
 
+    def _open_report(self):
+        p = self._report_path
+        if p and os.path.exists(p):
+            try:
+                os.startfile(p)  # type: ignore[attr-defined]
+            except Exception as e:
+                messagebox.showerror("Open", str(e))
+        else:
+            messagebox.showinfo("Open", "Run Raw QC first — no report yet.")
+
+    def _on_state(self):
+        """Step 1 has set up a day folder: offer its raw/ as the input."""
+        d = getattr(self.app_state, "day_folder", None)
+        if not d:
+            return
+        raw = Path(d) / "raw"
+        cur = self.folder.get().strip()
+        if raw.is_dir() and (not cur or cur == self._auto_folder) and cur != str(raw):
+            self.folder.set(str(raw))
+            self._auto_folder = str(raw)
+
     # ── Run ────────────────────────────────────────────────────────────────
     def run(self):
         folder = self.folder.get().strip()
@@ -10031,6 +10272,9 @@ class RawQCPage(ctk.CTkFrame):
             messagebox.showerror("Error", "Plan values must be numbers."); return
         name = self.case_name.get().strip() or "Case"
         out_typed = self.out_path.get().strip()
+        if out_typed and out_typed == self._auto_out:
+            out_typed = ""          # the last run's default: follow the folder chosen now
+        conditions = self.conditions.get().strip()
 
         self.run_btn.configure(state="disabled")
         self.pb.configure(mode="indeterminate"); self.pb.start()
@@ -10043,10 +10287,16 @@ class RawQCPage(ctk.CTkFrame):
             try:
                 D = _rq.check_folder(Path(folder), plan=plan)
                 if D is None or not len(D):
-                    raise ValueError("No readable Licel raw file in this folder.")
+                    in_day = _HAS_DAYF and Path(folder).name == "raw" and _dayf.day_of(folder) is not None
+                    raise ValueError("No readable Licel raw file in this folder."
+                                     + (" Copy the day's Licel files into it, or give Step 1 the Licel "
+                                        "folder to sort (Day folder card)." if in_day else ""))
                 t0 = pd.to_datetime(D["time"]).dropna()
                 date = t0.min().strftime("%Y-%m-%d") if len(t0) else ""
-                out = out_typed or str(Path(folder) / f"RawQC-{date or 'case'}.xlsx")
+                # inside a day folder the products go to its out/, next to the other steps'
+                out_dir = _dayf.out_dir_for(folder) if _HAS_DAYF else Path(folder)
+                out = out_typed or str(out_dir / f"RawQC-{date or 'case'}.xlsx")
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
                 summ = _rq.summarize(D)
                 sc = _rq.score(summ)
                 try:
@@ -10056,8 +10306,22 @@ class RawQCPage(ctk.CTkFrame):
                     self._safe_log(f"[OK] Check sheet: {Path(out).resolve()}")
                 except PermissionError:
                     self._safe_log(f"[WARN] {out} is open in Excel — close it and run again to save the sheet.")
+                report = None
+                if _HAS_ELS:
+                    rep = Path(out).parent / f"DCT-04-Log-{date or 'case'}.xlsx"
+                    try:
+                        report = str(_els.write_report(
+                            folder, rep, D, conditions=conditions,
+                            conditions_auto=_els.conditions_text(t0.min() if len(t0) else None, name, plan),
+                            presets=self.PRESETS, summary=summ, score=sc))
+                        self._safe_log(f"[OK] Report: {Path(report).resolve()}")
+                    except PermissionError:
+                        self._safe_log(f"[WARN] {rep.name} is open in Excel — close it and run again "
+                                       "to save the report.")
+                    except Exception as e:
+                        self._safe_log(f"[WARN] report not written: {e}")
                 self._df, self._summary = D, summ
-                self._safe(self.out_path.set, out)
+                self._safe(self._set_outputs, out, report, not out_typed)
                 self._safe(self._report, D, summ, sc)
                 self._safe(self.app_state.set_rawqc, out, D, folder)
                 self._safe(self.status.set, f"Done — {sc['passed']} / {sc['total']} passed", "ok")
