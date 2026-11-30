@@ -187,6 +187,12 @@ try:
     _HAS_AUTORUN = True
 except Exception:
     _HAS_AUTORUN = False
+# Mini-MPL particle type RTI as its own sidebar page — particle_type_gui.py
+try:
+    from particle_type_gui import ParticleTypePage as _ParticleTypePage
+    _HAS_PTYPE = True
+except Exception:
+    _HAS_PTYPE = False
 
 # Matplotlib (Step 2 + Step 4 plots)
 import matplotlib
@@ -504,6 +510,10 @@ NAV_ITEMS = [
     ("step4", "Display / Visualize", "🌈"),  # 6
     ("step7", "Validation",          "✅"),  # 7
 ]
+# Own display page (user, 2026-11-30): the Mini-MPL particle classes as an RTI. Added last so no
+# existing step number changes.
+if _HAS_PTYPE:
+    NAV_ITEMS.append(("ptype", "Particle type", "🧩"))  # 8
 # Not a step: it runs all of them for the chosen days (auto_pipeline.py), so it gets its
 # own sidebar section instead of a step number.
 AUTO_NAV_ITEMS = [
@@ -10759,6 +10769,8 @@ class App(ctk.CTk):
         self.pages["step7"] = Step7Page(self.content, self.app_state)
         if _HAS_AUTORUN:
             self.pages["autorun"] = _AutoRunPage(self.content, self.app_state)
+        if _HAS_PTYPE:
+            self.pages["ptype"] = _ParticleTypePage(self.content, self.app_state)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.show_step("step1")
@@ -10782,6 +10794,7 @@ class App(ctk.CTk):
             "step5": "Fernald/Klett inversion — aerosol backscatter, extinction, AOD.",
             "step6": "Depolarization ratio + aerosol typing from parallel / perpendicular .dat files.",
             "autorun": "Fetch new files and run every changed day through all steps, unattended.",
+            "ptype": "Mini-MPL particle classes (SigmaMPL) against time and height.",
         }.get(step_id, "")
 
     def show_step(self, step_id: str):

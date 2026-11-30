@@ -53,6 +53,8 @@ auto_fetch.py              pull new TR40 raw (OneDrive share) + MPL .nc (public 
 auto_pipeline.py           unattended run: fetch, then GUI steps per changed day/setting block (auto_run.bat)
 auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOMATION) + stand-alone window
                            (auto_run_gui.bat): pick days, run / preview, % + per-day status (--progress lines)
+particle_type_gui.py       ParticleTypePage = sidebar Step 8 "Particle type": Mini-MPL particle_type RTI from .nc
+                           (grouped 6 / SigmaMPL 8 classes, pbls line, depol fill = below noise); loads nothing at init
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
 docs/                      analog range & HV, depol calibration, Licel stderr notes; auto_run_guide.md (Thai how-to)
@@ -65,14 +67,20 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   (shift 0 always gave best r² across 33 files).
 - **MPL `.nc` → read with `netCDF4`, never xarray** (xarray was ~580× slower).
   MPL `lidar_ratio` is a fixed 30 sr.
-- **Depol definition differs**: ours δ = cross/co; the SigmaMPL manual's MPL depol
-  = cross/(cross+co). Convert before comparing.
+- **MPL depol = our δ: compare directly, do NOT convert** (corrected 2026-09-16, memory
+  `mpl_depol_definition`). The MPL alternates linear/circular beams, so SigmaMPL's
+  cross/(cross+co) (manual §4.14.1) IS the volume linear ratio δ_V, the same quantity as our cross/co.
+  SigmaMPL writes depol = 1e-7 where co or cross is below its Depolarization Noise Ratio (manual
+  p. 25): a fill value, not a measurement. Drop ≤ 1e-6 (30–49 % of daytime BL bins).
+  `particle_type` is a δ_v threshold set in the MPL PC's PC.txt, not given in the manual.
 - **UI labels are ∥/⊥**, but sheet names / columns / filenames / variables stay
   `co`/`cross`. Keep that split.
 - **Profiles start at 150 m** (overlap O≈0.99 at 149 m); the ∥ chain reads low to
   ~340 m — still open.
 - **Glue slope is an instrument constant** (~86 ∥ / ~95 ⊥); use robust median +
-  night-gain pass. δ still ~2× low = calibration, not a bug.
+  night-gain pass. δ reads low = calibration, not a bug: against the co-located Mini-MPL
+  K = δ_MPL/δ_TR40 = 3.22 (15 Nov 2026 nights, 0.5–1.9 km, night-to-night CV 15 %;
+  tools/alt_lab/delta_cal.py). Re-measure K after the 0.2 nm filter.
 - **Dead-time τ ≈ 4.8 ns** (measured); stderr propagates through dead-time as
   σ/(1−Nτ)² (Licel §9.3).
 - **The laser fires at 20 Hz** although the header's laser-frequency field says 0010

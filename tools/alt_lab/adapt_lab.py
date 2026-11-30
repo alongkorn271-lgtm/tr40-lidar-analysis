@@ -62,14 +62,27 @@ def minima(W, ru, lo, hi):
 W250 = [None if q is None else haar_var(q[0], q[1], q[2], 0, 250, 250, full=True) for q in PREP[0.010]]
 
 
+# "continuous" = fractional-bin half-window, as pbl_engine.hwct_haar_step_adaptive since 2026-11-30;
+# "integer" = the old whole-bin window (makes a pile-up just below h = 2*a_max; ripple_check.py)
+WINDOW = "continuous"
+
+
+def haar_cont(ru, yd, dr, k, amin, amax, full=False):
+    """haar_var with a fractional half-window (the engine's method)."""
+    if full:
+        return haar_var(ru, yd, dr, k, amin, amax, full)
+    return pe.hwct_haar_step_adaptive(yd, ru, k, amin, amax)
+
+
 def run(fc, k, amin, amax, full, ml, rule, refine):
     alt = np.full(len(profs), np.nan)
+    haar = haar_cont if WINDOW == "continuous" else haar_var
     for i, q in enumerate(PREP[fc]):
         lo, hi = WIN[i]
         if q is None or not hi > lo:
             continue
         ru = q[0]
-        W = CACHE.setdefault((fc, k, amin, amax, full, i), haar_var(q[0], q[1], q[2], k, amin, amax, full))
+        W = CACHE.setdefault((WINDOW, fc, k, amin, amax, full, i), haar(q[0], q[1], q[2], k, amin, amax, full))
         h, w = minima(W, ru, lo, hi)
         if not h.size:
             continue

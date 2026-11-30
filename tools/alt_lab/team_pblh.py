@@ -18,6 +18,7 @@ Nothing here writes outside the repo.
 
   python tools/alt_lab/team_pblh.py                 validate against the April 2026 .mat + CSV
   python tools/alt_lab/team_pblh.py --month 202601  run one month (files on this PC only)
+  python tools/alt_lab/team_pblh.py --cache         every month from cache_mpl/, batched by UTC month
 Validated 2026-11-30 on 1–17 Apr 2026 (4,444 profiles): ceiling and per-profile heights identical,
 3-h PBL identical up to .xx5 rounding ties, our .nc reading identical to MATLAB's inputs.
 In April the indexing quirk put every height exactly 20 m below the wavelet maximum.
@@ -148,6 +149,8 @@ def findtops(prf, z, wf, a, a0, b):
 
 def haarcovtransfm(prf, z_m, top_m, bottom_m=0.0):
     """(bot, mlh, top) in km for one profile; NaN where the MATLAB call would fail."""
+    if not np.isfinite(top_m):                 # no temperature -> no ceiling (MATLAB: empty b -> catch -> NaN)
+        return np.nan, np.nan, np.nan
     b = colon(bottom_m, STEP_M, top_m - STEP_M)
     try:
         newmlh, wf = firstmlh(prf, z_m, DILATION_M, STEP_M, top_m, bottom_m)
@@ -169,9 +172,17 @@ def temperature_ceiling_km(times_lt: pd.DatetimeIndex, T: np.ndarray) -> np.ndar
     return LOW_KM + (HIGH_KM - LOW_KM) * (T - min_T) / rng
 
 
-def team_pblh(times_lt, T, range_km, nrb, alt=None) -> pd.DataFrame:
-    """Run the method on one batch (their batches are one month). nrb: (n_profiles, n_range)."""
+T_FILL_LIMITS = (-50.0, 70.0)    # outside = the station's fill value (-32768 on 5-13 Mar 2025)
+
+
+def team_pblh(times_lt, T, range_km, nrb, alt=None, mask_fill=True) -> pd.DataFrame:
+    """Run the method on one batch (their batches are one month). nrb: (n_profiles, n_range).
+    mask_fill: temperatures outside T_FILL_LIMITS become NaN (MATLAB reads the raw -32768, which
+    would wreck the ceiling scaling of the whole batch); those profiles come out NaN."""
     times_lt = pd.DatetimeIndex(times_lt)
+    T = np.asarray(T, float)
+    if mask_fill:
+        T = np.where((T < T_FILL_LIMITS[0]) | (T > T_FILL_LIMITS[1]), np.nan, T)
     rk = np.asarray(range_km, np.float32).ravel()
     keep = rk <= HIGH_KM
     z = (rk[keep] * np.float32(1000.0)).astype(float)
@@ -297,10 +308,69 @@ def run_month(month: str, out_dir: Path) -> Path:
     return out
 
 
+def load_cache(cache_dir: Path):
+    """All months of cache_mpl/ (build_mpl_cache.py) as one time-sorted set."""
+    parts = [np.load(f) for f in sorted(cache_dir.glob("[0-9]" * 6 + ".npz"))]
+    r_km = parts[0]["r_km"]
+    t = np.concatenate([z["t_lt"] for z in parts])
+    o = np.argsort(t, kind="stable")
+    get = lambda k: np.concatenate([z[k] for z in parts])[o]
+    return dict(t=pd.DatetimeIndex(t[o]), r_km=r_km, nrb=get("copol_nrb"), T=get("T"),
+                alt=get("pbls")[:, 0], nc_file=get("nc_file"))
+
+
+def run_cache(out_dir: Path, cache_dir: Path) -> pd.DataFrame:
+    """Every month, batched like the MATLAB runs: one batch per source folder = UTC month of the
+    file name (so the temperature scaling uses the same files as theirs would)."""
+    import time
+    C = load_cache(cache_dir)
+    utc_month = np.array([str(n)[9:15] for n in C["nc_file"]])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    allres = []
+    for m in sorted(set(utc_month)):
+        t0 = time.time()
+        i = np.where(utc_month == m)[0]
+        res = team_pblh(C["t"][i], C["T"][i], C["r_km"], C["nrb"][i], C["alt"][i])
+        res.insert(1, "batch_utc_month", m)
+        res.to_csv(out_dir / f"team_pblh_{m}.csv", index=False, encoding="utf-8-sig")
+        allres.append(res)
+        print(f"{m}: {len(i)} profiles in {time.time() - t0:.0f} s · MH NaN {res.MH_km.isna().sum()} · "
+              f"PBL median {res.PBL_km.median():.2f} km · ALT (pbls) median {np.nanmedian(res.ALT_km):.2f} km", flush=True)
+    A = pd.concat(allres, ignore_index=True)
+    A.to_csv(out_dir / "team_pblh_all.csv", index=False, encoding="utf-8-sig")
+    return A
+
+
+def check_april_from_cache(cache_dir: Path) -> None:
+    """End to end: the same files as the April .mat, read from the .nc (via the cache), through the
+    port, against their CSV."""
+    C = load_cache(cache_dir)
+    csv = pd.read_csv(MPL_ROOT / "202604" / "NARIT-PBLH-Level_2_Release_03_20260401_0700-20260430_0700_LT.csv",
+                      parse_dates=["DateTime"])
+    sel = np.where((C["t"] >= csv.DateTime.min()) & (C["t"] <= csv.DateTime.max()))[0]
+    res = team_pblh(C["t"][sel], C["T"][sel], C["r_km"], C["nrb"][sel], C["alt"][sel])
+    c = csv.set_index("DateTime")
+    ours = pd.Series(res.PBL_km.to_numpy(), index=res.DateTime.dt.floor("min"))
+    j = c.index.intersection(ours.index)
+    d = np.abs(np.round(ours.loc[j].to_numpy() + 1e-12, 2) - c.loc[j, "PBL"].to_numpy())
+    raw = np.abs(ours.loc[j].to_numpy() - c.loc[j, "PBL"].to_numpy())
+    print(f"April end-to-end (.nc -> cache -> port vs their CSV): profiles {len(sel)} (CSV {len(csv)}) · matched {len(j)} · "
+          f"identical after rounding {(d < 0.005).mean() * 100:.2f} % · unrounded |Δ| ≤ 5 m {(raw <= 0.005 + 1e-9).mean() * 100:.2f} % · "
+          f"ALT identical {(np.abs(np.round(res.ALT_km.to_numpy(), 2) - c.loc[j, 'ALT'].to_numpy()) < 0.005).mean() * 100:.1f} %")
+
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--month", help="run one month folder, e.g. 202601 (default: the April 2026 check)")
+    ap.add_argument("--cache", action="store_true", help="every month from cache_mpl/ (+ the April end-to-end check)")
     args = ap.parse_args()
     out = Path(__file__).parent / "results" / "team_pblh"
-    run_month(args.month, out) if args.month else validate_april(out)
+    if args.cache:
+        cdir = Path(__file__).parent / "cache_mpl"
+        check_april_from_cache(cdir)
+        run_cache(out, cdir)
+    elif args.month:
+        run_month(args.month, out)
+    else:
+        validate_april(out)

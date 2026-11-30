@@ -1074,7 +1074,11 @@ def hwct_haar_step_adaptive(x: np.ndarray, r_m: np.ndarray, k: float,
     """Haar step W[i] = mean(right) - mean(left) with a half-window that grows with height,
     a(h) = clip(k*h, amin_m, amax_m). Near the ends the window shrinks symmetrically to fit
     (NaN when even amin_m/2 does not fit), so shallow layers are not lost the way a wide
-    fixed window loses everything below its own width."""
+    fixed window loses everything below its own width.
+    The half-window is a FRACTIONAL number of bins (the cumulative sum is interpolated), so W
+    changes smoothly with height. Until 2026-11-30 it was rounded to whole bins: the window then
+    grew one bin every 2*dr, W got a saw-tooth with false minima, and the highest-edge rule piled
+    up just below h = 2*amax_m (TR40 Nov: 76/550 upper tops at 1495 m; tools/alt_lab/ripple_check.py)."""
     x = np.asarray(x, float)
     r = np.asarray(r_m, float)
     n = x.size
@@ -1082,13 +1086,15 @@ def hwct_haar_step_adaptive(x: np.ndarray, r_m: np.ndarray, k: float,
     if n < 5:
         return W
     dr = float(np.nanmedian(np.diff(r)))
-    i = np.arange(n)
-    nb = np.maximum(1, np.round(np.clip(k * r, amin_m, amax_m) / dr).astype(int))
+    i = np.arange(n, dtype=float)
+    nb = np.clip(k * r, amin_m, amax_m) / dr
     fit = np.minimum(nb, np.minimum(i, n - i))
-    ok = fit >= max(2, int(round(amin_m / dr / 2)))
+    ok = fit >= max(2.0, amin_m / dr / 2)
     cs = np.concatenate([[0.0], np.cumsum(x)])
+    grid = np.arange(n + 1, dtype=float)
     ii, ff = i[ok], fit[ok]
-    W[ok] = (cs[ii + ff] - cs[ii]) / ff - (cs[ii] - cs[ii - ff]) / ff
+    c0, cp, cm = np.interp(ii, grid, cs), np.interp(ii + ff, grid, cs), np.interp(ii - ff, grid, cs)
+    W[ok] = (cp - c0) / ff - (c0 - cm) / ff
     return W
 
 

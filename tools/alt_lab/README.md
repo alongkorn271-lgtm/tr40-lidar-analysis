@@ -37,6 +37,10 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `ripple_check.py` | Integer-bin vs continuous adaptive window, and the cap. It finds the pile-up of upper tops just below 2 × cap (see the warning below). |
 | `mpl_s5.py` | S5 on the Mini-MPL co-pol NRB next to the MPL `pbls` and the team PBLH. `april` uses the team's 1–17 Apr 2026 `.mat`; months will come from `cache_mpl/`. |
 | `build_mpl_cache.py` | S6 step 1: inventory of the synced MPL year, plus a cache per month in `cache_mpl/` (read-only on the source). |
+| `mpl_tune.py` | S6 step 3: upper-top window variants on the MPL year against the usable MPL pbls (results/mpl_tune.csv). |
+| `mpl_layers.py`, `mpl_layers_report.py` | S6 step 4: per-layer δ_v / R_att / δ_p and MPL particle-type shares, MPL nights. Also what each SigmaMPL class means in δ_v × R_att. |
+| `mpl_lidar_ratio.py` | S6 step 5: column lidar ratio from MPL + AERONET AOD (Jan–May 2026), Fernald from 5 km. |
+| `mpl_type_rti.py` | Particle-type RTI prototype (became `particle_type_gui.py`, GUI Step 8). |
 | `engine_check.py` | Runs `pbl_engine.py --two_layer` on chosen days and checks that its tops, layer δ and S5 columns match the bench. |
 | `alt_lab_days.py`, `alt_lab_inspect.py` | Per-day day/night bias, and the candidate edges on chosen nights. |
 | `plot_alt_proposal.py`, `rti_check.py` | Figures: now vs proposed against MPL, and an RTI with the ALTs on top for checking by eye. |
@@ -81,7 +85,14 @@ The adaptive window's weak spot is a growing morning layer under a deeper residu
 - Detached ('elevated') layers: only ~4 % of profiles. δ_p does not set them apart (n = 13).
 - Which night definition is right needs an independent reference. Radiosonde 48327, if it launches at 00 and 12 UTC (07:00 and 19:00 local; to be checked), samples exactly that night period (roadmap S8).
 
-**⚠ Adaptive-window artefact (found 2026-11-30, `ripple_check.py`):**
+**Adaptive-window artefact, fixed 2026-11-30.** `pbl_engine` and `adapt_lab` (`WINDOW = "continuous"`) now use a fractional half-window, cap 750 m.
+- TR40 Nov: the 1.5 km pile-up went from 92 to 39 answers.
+- Upper top vs MPL: 112 / 179 m.
+- Two layers: 44 % per profile, 37 % with continuity.
+- engine_check: 100 %.
+- The old integer-window outputs are kept as `results/*_integer_window.csv`.
+
+The original finding:
 - The cause: the half-window is rounded to whole bins, so the window grows one bin every 2·dr and W(h) gets a saw-tooth. False minima appear on flat stretches up to where the window hits its cap, at 0.5·h = 750 m, i.e. h = 1.5 km.
 - The "highest strong edge" rule then piles up there:
   - TR40 Nov: 76 of 550 upper tops at 1,495 m.

@@ -8,7 +8,7 @@ as in the engine). The MPL NRB is already range-corrected and overlap-corrected;
 units, which the edge search does not care about.
 
   python tools/alt_lab/mpl_s5.py april      1-17 Apr 2026 from the team's .mat (no SNR there)
-  python tools/alt_lab/mpl_s5.py 202603 …   months from cache_mpl/ (build_mpl_cache.py)
+  python tools/alt_lab/mpl_s5.py year       every profile of cache_mpl/ + team PBLH + pbls, by season
 Everything is written to results/ in the repo.
 """
 from __future__ import annotations
@@ -148,6 +148,78 @@ def plot_days(S: pd.DataFrame, d: dict, days, out: Path) -> None:
     print("figure:", out)
 
 
+def run_year():
+    """S5 on every profile of cache_mpl/ (continuous upper window, cap 750 m, as in mpl_layers.py),
+    joined with the team PBLH (results/team_pblh/team_pblh_all.csv) and the MPL pbls; seasonal
+    hourly medians + agreement by period. Writes results/mpl_s5_year.csv and mpl_s5_year_diurnal.png."""
+    import time
+    import mpl_layers as ML
+    t0 = time.time()
+    Z = ML.load()
+    t = pd.DatetimeIndex(Z["t_lt"])
+    r_m = Z["r_km"].astype(float) * 1000.0
+    base = np.where(np.isfinite(Z["clouds"][:, :, 0]), Z["clouds"][:, :, 0], np.inf).min(axis=1)
+    base[~np.isfinite(base)] = np.nan
+    pbls = np.concatenate([np.load(f)["pbls"][:, 0] for f in sorted((H / "cache_mpl").glob("[0-9]" * 6 + ".npz"))])
+    pbls = pbls[np.argsort(np.concatenate([np.load(f)["t_lt"] for f in sorted((H / "cache_mpl").glob("[0-9]" * 6 + ".npz"))]), kind="stable")]
+    rows = []
+    for i in range(len(t)):
+        y = Z["copol_nrb"][i].astype(float)
+        hi = window_top(r_m, Z["copol_snr"][i].astype(float), base[i])
+        lo, up = ML.tops(r_m, y, pe.TWO_LAYER_RMIN_M, hi) if hi > pe.TWO_LAYER_RMIN_M else (np.nan, np.nan)
+        rows.append(dict(Time=t[i], ALT_lower_m=lo, ALT_upper_m=up, layer_gap_rise=pe.layer_gap_rise(r_m, y, lo, up),
+                         pbls_km=pbls[i], cloud_base_km=base[i]))
+        if i % 20000 == 0:
+            print(f"  {i}/{len(t)} ({time.time() - t0:.0f} s)", flush=True)
+    S = pe.apply_layer_rules(pd.DataFrame(rows))
+    T = pd.read_csv(R / "team_pblh" / "team_pblh_all.csv", parse_dates=["DateTime"])
+    T = T.drop_duplicates("DateTime").set_index("DateTime")
+    S["team_mh_km"] = T.MH_km.reindex(S.Time).to_numpy()
+    S["team_pbl_km"] = T.PBL_km.reindex(S.Time).to_numpy()
+    S["season"] = S.Time.dt.month.map(ML.SEASON)
+    S.to_csv(R / "mpl_s5_year.csv", index=False, encoding="utf-8-sig")
+    print(f"S5 on {len(S)} profiles in {time.time() - t0:.0f} s; team PBL joined for {S.team_mh_km.notna().sum()}")
+    for s_ in ("cool-dry", "hot-burning", "wet"):
+        compare(S[(S.season == s_) & ~(S.cloud_base_km < 3)], f"{s_} (no MPL cloud below 3 km)")
+    plot_year(S)
+
+
+def plot_year(S: pd.DataFrame) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#898781", "#e4e2dc"
+    ORANGE, AQUA, BLUE, GREY = "#eb6834", "#1baf7a", "#2a78d6", "#3d3c39"
+    plt.rcParams.update({"font.family": "Segoe UI", "font.size": 9, "axes.labelcolor": INK2,
+                         "xtick.color": MUTED, "ytick.color": MUTED})
+    C = S[~(S.cloud_base_km < 3)].copy()
+    C["h"] = C.Time.dt.hour + 0.5
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.4), sharey=True)
+    for ax, s_ in zip(axes, ("cool-dry", "hot-burning", "wet")):
+        g = C[C.season == s_].groupby("h")
+        ax.plot(g.pbls_km.median().index, g.pbls_km.median(), color=GREY, lw=1.6)
+        ax.plot(g.team_mh_km.median().index, g.team_mh_km.median(), color=BLUE, lw=2.2)
+        ax.plot(g.PBL_m.median().index, g.PBL_m.median() / 1000, color=ORANGE, lw=2.2, marker="o", ms=3)
+        ax.plot(g.RL_top_m.median().index, g.RL_top_m.median() / 1000, color=AQUA, lw=1.6, ls=(0, (4, 2)))
+        ax.set_title(f"{s_}  (n {int((C.season == s_).sum())})", loc="left", fontsize=10, fontweight="bold")
+        ax.set_xlim(0, 24); ax.set_xticks(range(0, 25, 3)); ax.set_ylim(0, 2.6)
+        ax.set_xlabel("local hour"); ax.grid(color=GRID, lw=0.8); ax.set_axisbelow(True)
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+    axes[0].set_ylabel("height (km AGL), hourly median")
+    fig.legend(handles=[Line2D([], [], color=GREY, lw=1.6, label="MPL pbls (team calls it ALT)"),
+                        Line2D([], [], color=BLUE, lw=2.2, label="team PBLH (per profile, before the 3-h mean)"),
+                        Line2D([], [], color=ORANGE, lw=2.2, marker="o", ms=3, label="S5 PBL_m (ours)"),
+                        Line2D([], [], color=AQUA, lw=1.6, ls=(0, (4, 2)), label="S5 residual-layer top")],
+               loc="upper left", ncol=4, frameon=False, bbox_to_anchor=(0.01, 1.03), fontsize=9)
+    fig.suptitle("Mini-MPL year (Mar 2025 – May 2026), no MPL cloud below 3 km: three boundary-layer products by hour",
+                 x=0.01, y=1.11, ha="left", fontsize=12, fontweight="bold", color=INK)
+    fig.tight_layout()
+    fig.savefig(R / "mpl_s5_year_diurnal.png", dpi=140, bbox_inches="tight")
+    print("figure:", R / "mpl_s5_year_diurnal.png")
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:] or ["april"]
@@ -159,4 +231,4 @@ if __name__ == "__main__":
         compare(S, "1-17 Apr 2026 (no SNR cap: the .mat has no SNR)")
         plot_days(S, d, sys.argv[2:] or ["2026-04-03", "2026-04-08", "2026-04-14"], R / "mpl_s5_april2026.png")
     else:
-        raise SystemExit("months from cache_mpl/: added once the cache is built")
+        run_year()
