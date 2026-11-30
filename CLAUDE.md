@@ -53,8 +53,11 @@ auto_fetch.py              pull new TR40 raw (OneDrive share) + MPL .nc (public 
 auto_pipeline.py           unattended run: fetch, then GUI steps per changed day/setting block (auto_run.bat)
 auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOMATION) + stand-alone window
                            (auto_run_gui.bat): pick days, run / preview, % + per-day status (--progress lines)
-particle_type_gui.py       ParticleTypePage = sidebar Step 8 "Particle type": Mini-MPL particle_type RTI from .nc
-                           (grouped 6 / SigmaMPL 8 classes, pbls line, depol fill = below noise); loads nothing at init
+particle_type_gui.py       ParticleTypePage = sidebar Step 8 "Particle type": TR40 two-axis classes (NRB workbook
+                           Aerosol_class, or typed on the fly for old workbooks) and Mini-MPL (two-axis / SigmaMPL
+                           classes); render_png() makes Auto run's daily pictures; loads nothing at init
+aerosol_typing.py          two-axis typing: δ_cal = K·δ (K = 3.22 vs Mini-MPL), R_att, δp, classes 0–6; the Depol
+                           step writes Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class (appended sheets)
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
 docs/                      analog range & HV, depol calibration, Licel stderr notes; auto_run_guide.md (Thai how-to)

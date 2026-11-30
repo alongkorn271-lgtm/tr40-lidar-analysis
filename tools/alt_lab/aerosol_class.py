@@ -31,42 +31,13 @@ REPO = H.parents[1]
 sys.path.insert(0, str(H))
 sys.path.insert(0, str(REPO))
 
-CLASSES = ["clean air", "dense spherical (smoke / heavy haze)", "light spherical (haze)", "mixed (smoke/haze + dust)",
-           "dust", "cloud", "no type"]
-COLORS = ["#e9e7e1", "#eb6834", "#2a78d6", "#e87ba4", "#eda100", "#1baf7a", "#6f6e69"]
-R_CLEAN, R_DENSE, R_CLOUD = 1.3, 5.0, 100.0
-DP_SPH, DP_DUST = 0.08, 0.20
-K_TR40, DMOL_TR40, DMOL_MPL = 3.22, 0.0042, 0.0058
+import aerosol_typing as at  # noqa: E402  (the rules live in the repo module; this file is the study)
 
-
-def r_att(r_m, nrb):
-    from fernald_engine import molecular_backscatter_532
-    att = np.asarray(nrb, float) / molecular_backscatter_532(np.asarray(r_m, float))
-    ref = (r_m >= 4500) & (r_m <= 5500)
-    norm = np.nanmedian(att[..., ref], axis=-1, keepdims=True)
-    return att / np.where(norm > 0, norm, np.nan)
-
-
-def delta_p(dv, R, dm):
-    dv, R = np.asarray(dv, float), np.asarray(R, float)
-    den = (1 + dm) * R - (1 + dv)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out = ((1 + dm) * dv * R - dm * (1 + dv)) / den
-    return np.where((den > 0) & (R >= R_CLEAN), out, np.nan)
-
-
-def classify(dv, R, dm) -> np.ndarray:
-    dv, R = np.asarray(dv, float), np.asarray(R, float)
-    dp = delta_p(dv, R, dm)
-    c = np.full(dv.shape, 6, np.int8)
-    c[np.isfinite(R) & (R < R_CLEAN)] = 0
-    ok = np.isfinite(dp) & np.isfinite(R) & (R >= R_CLEAN) & (R < R_CLOUD)
-    c[ok & (dp < DP_SPH) & (R >= R_DENSE)] = 1
-    c[ok & (dp < DP_SPH) & (R < R_DENSE)] = 2
-    c[ok & (dp >= DP_SPH) & (dp < DP_DUST)] = 3
-    c[ok & (dp >= DP_DUST)] = 4
-    c[np.isfinite(R) & (R >= R_CLOUD)] = 5
-    return c
+CLASSES, COLORS = at.CLASS_NAMES, at.CLASS_COLORS
+R_CLEAN, R_DENSE, R_CLOUD = at.R_CLEAN, at.R_DENSE, at.R_CLOUD
+DP_SPH, DP_DUST = at.DP_SPHERICAL, at.DP_DUST
+K_TR40, DMOL_TR40, DMOL_MPL = at.K_DEFAULT, 0.0042, 0.0058
+r_att, delta_p, classify = at.r_att, at.delta_p, at.classify
 
 
 def mpl_year():

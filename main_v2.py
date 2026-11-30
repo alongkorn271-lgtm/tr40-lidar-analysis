@@ -7332,6 +7332,14 @@ class Step6Page(ctk.CTkFrame):
         # only) to 0.0144 (all Raman). Our receiver has a 1 nm filter -> 0.0042.
         self.delta_mol_mode = tk.StringVar(value="Filter 1 nm (0.0042)")
         self.delta_mol    = tk.DoubleVar(value=0.0042)
+        # Cross-calibration of delta on the co-located Mini-MPL (aerosol_typing.K_DEFAULT) -> the
+        # Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class sheets; empty or 0 = off
+        try:
+            import aerosol_typing as _at_mod
+            _k_default = _at_mod.K_DEFAULT
+        except Exception:
+            _k_default = 0.0
+        self.delta_cal_K  = tk.StringVar(value=f"{_k_default:g}")
         self.cal_rmin_m   = tk.DoubleVar(value=4500.0)
         self.cal_rmax_m   = tk.DoubleVar(value=5500.0)
         self.snr_min      = tk.DoubleVar(value=3.0)   # mask δ where cross SNR below this
@@ -7937,6 +7945,15 @@ class Step6Page(ctk.CTkFrame):
         f = frame(cols=2)
         FieldRow(f, "cal R_min (m)", self.cal_rmin_m).grid(row=0, column=0, sticky="ew", padx=(0, 6))
         FieldRow(f, "cal R_max (m)", self.cal_rmax_m).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        f = frame()
+        ctk.CTkLabel(f, text="δ cross-cal K (× δ, vs Mini-MPL):", font=theme.F_SMALL,
+                     text_color=theme.TEXT_SECONDARY).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkEntry(f, textvariable=self.delta_cal_K, width=90, **theme.input_style()).grid(row=0, column=1, sticky="w")
+        note("K = δ_MPL / δ_TR40 measured on the co-located Mini-MPL (3.22, Nov 2026 nights; "
+             "tools/alt_lab/delta_cal.py). It adds the sheets Depol_delta_v_cal, R_att, Depol_delta_p and "
+             "Aerosol_class (two-axis typing: δp × R_att, see the Particle type page). Existing sheets are "
+             "unchanged. Empty or 0 = off. Re-measure K after any receiver change (e.g. the 0.2 nm filter).",
+             pady=(0, 8))
         note("δ_mol is set by the receiver's interference filter, not by the laser: the first "
              "rotational-Raman lines lie 0.338 nm (N₂) / 0.407 nm (O₂) from 532 nm and are 75 % "
              "depolarized, so a wider filter raises δ_mol. Computed here and checked against "
@@ -7948,6 +7965,14 @@ class Step6Page(ctk.CTkFrame):
 
         self._update_corr_ui()
         return card
+
+    def _delta_cal_k_value(self) -> float:
+        """The K field as a number; empty / invalid / <= 0 -> 0.0 (typing sheets off)."""
+        try:
+            k = float(str(self.delta_cal_K.get()).strip() or 0)
+        except (ValueError, tk.TclError):
+            return 0.0
+        return k if k > 0 else 0.0
 
     def _pick_into(self, var, title, filetypes):
         p = filedialog.askopenfilename(title=title, filetypes=filetypes + [("All", "*.*")])
@@ -8469,6 +8494,7 @@ class Step6Page(ctk.CTkFrame):
                     day_glue_from_night_gain=bool(self.day_night_gain.get()),
                     single_channel=single,
                     dual_channel_file=dual,
+                    delta_cal_K=self._delta_cal_k_value(),
                     # Full raw-processing parameters (forwarded to build_single_profile
                     # via nrb_kwargs) so Step 3 runs standalone without Step 2.
                     dr_m=raw_p["dr_m"],
@@ -10794,7 +10820,7 @@ class App(ctk.CTk):
             "step5": "Fernald/Klett inversion — aerosol backscatter, extinction, AOD.",
             "step6": "Depolarization ratio + aerosol typing from parallel / perpendicular .dat files.",
             "autorun": "Fetch new files and run every changed day through all steps, unattended.",
-            "ptype": "Mini-MPL particle classes (SigmaMPL) against time and height.",
+            "ptype": "TR40 two-axis aerosol classes and Mini-MPL particle classes against time and height.",
         }.get(step_id, "")
 
     def show_step(self, step_id: str):

@@ -74,7 +74,8 @@ Loop raw testing-2026\                 ← root: สร้างเองคร�
 | `lookback_days` | ดึงและรันย้อนหลังกี่วัน | `14` |
 | `pics` | ทำรูปหรือไม่ | `true` |
 | `skip_days` | (ไม่บังคับ) วันที่ห้ามดึงและห้ามรัน | `["2026-11-25", "2026-11-26", "2026-11-27"]` (วันทดสอบ afterpulse) |
-| `alt_two_layer` | (ไม่บังคับ) ALT รายงานยอดสองชั้น (`ALT_lower_m`, `ALT_upper_m`) + δ ของแต่ละชั้น + ชื่อชั้นและ `PBL_m` / `RL_top_m` ตามช่วงเวลา (S5) เป็นคอลัมน์ใหม่ใน ALT-<วัน>.xlsx | `false` (ดู `docs/pbl_layer_roadmap.md`) |
+| `alt_two_layer` | (ไม่บังคับ) ALT รายงานยอดสองชั้น (`ALT_lower_m`, `ALT_upper_m`) + δ ของแต่ละชั้น + ชื่อชั้นและ `PBL_m` / `RL_top_m` ตามช่วงเวลา (S5) เป็นคอลัมน์ใหม่ใน ALT-<วัน>.xlsx | `false` · เปิดแล้วใน config ของเรา 30/11/2569 (ดู `docs/pbl_layer_roadmap.md`) |
+| `delta_cal_K` | (ไม่บังคับ) ตัวคูณคาลิเบรต δ ของ TR40 เทียบ Mini-MPL ใช้ทำชีต `Depol_delta_v_cal`, `R_att`, `Depol_delta_p`, `Aerosol_class` (จำแนกชนิดสองแกน) ในไฟล์ NRB · ไม่ใส่ = ค่าเริ่มต้นของหน้า Depolarization (3.22) · 0 = ปิด · ต้องวัดใหม่หลังเปลี่ยน filter | `3.22` |
 | `afterpulse` | (ไม่บังคับ) ไฟล์ A(R) ที่ลบใน Step 3 แยก `par` (∥) / `perp` (⊥) · ไม่ใส่ = ไม่ลบ | ไฟล์ใน repo `file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/` (path แบบ relative นับจากโฟลเดอร์ repo · ค่า ≈ 0 ใส่ไว้ให้ครบทุกพจน์ของสมการ NRB · สคริปต์ที่สร้างอยู่ `tools/afterpulse/`) |
 
 - **path:** ใน JSON ใช้ `/` คั่น path หรือใช้ `\\` (สองตัว) แทน `\`
@@ -280,3 +281,11 @@ Raw QC รวมข้อมูล 2 แหล่งนี้เข้า `DCT-0
 2. ทำข้อ 1 ใหม่บนเครื่องใหม่: ติดตั้ง Python และ package แล้ว sync OneDrive ของทีม
 3. แก้ `root` และ `state_dir` ใน `auto_config.local.json` ให้ตรงกับ path บนเครื่องใหม่
 4. ถ้าต้องการให้ระบบจำว่าวันไหนรันแล้ว ให้ copy `_auto\` ไปด้วย ถ้าไม่ copy ระบบจะรันทุกวันในช่วง `lookback_days` ใหม่
+
+
+### รูปชนิดอนุภาครายวัน (30/11/2569)
+- เมื่อเปิด `pics` Auto run สร้างรูปเพิ่มใน `<วัน>/pic/particle-type-<วัน>/`
+  - `ParticleType-TR40-<วัน>[-blockN].png`: ชนิดสองแกนของ TR40
+  - `ParticleType-MPL-<วัน>.png`: Mini-MPL ใช้กฎเดียวกัน
+- ถ้าสร้างรูปไม่สำเร็จ Auto run แค่เตือน ไม่ถือว่าวันนั้นล้มเหลว
+- ดูแบบโต้ตอบได้ในหน้า GUI "Particle type" (Step 8)

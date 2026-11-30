@@ -12,7 +12,8 @@ differ from the last successful run:
   3. setting blocks    from the raw headers (experiment_log_sheet.read_folder); with more than one
                        real block each one is copied to raw/block<N>-<settings>/ and run on its own
   4. per block         Step 3 Depolarization -> 4 ALT -> 5 Fernald -> 7 Validation (needs the MPL book)
-  5. pictures          Step 6 Display "Save ALL" archive per block ("pics": true in the config, or --pics)
+  5. pictures          Step 6 Display "Save ALL" archive per block ("pics": true in the config, or --pics),
+                       plus the particle-type pictures (TR40 two-axis classes per block, Mini-MPL of the day)
 Each step group runs in its own Python process with a time limit, through the same page code the
 GUI runs; pop-up messages go to the log instead of the screen. Results: <day>/out/AUTO-<day>.md
 and README.md + runs.csv at the top of the root. The run's own records (state.json, runs.csv,
@@ -69,6 +70,9 @@ LAYOUT: Optional[str] = None
 AFTERPULSE: Dict[str, str] = {}
 # Step 4 two layer tops + delta of each layer ("alt_two_layer": true in the config; default off).
 ALT_TWO_LAYER = False
+# Depolarization cross-calibration K (config "delta_cal_K"); None = the Depol page default
+# (aerosol_typing.K_DEFAULT), 0 = typing sheets off. Set once per process like AFTERPULSE.
+DELTA_CAL_K: Optional[float] = None
 
 
 def dpath(root: Path, day: str) -> Path:
@@ -257,6 +261,9 @@ def worker(mode: str, root: Path, day: str, *, block: Optional[str], suffix: str
                 print(f"   afterpulse {key}: {Path(f).name}", flush=True)
             elif f:
                 print(f"   [WARN] afterpulse {key}: {f} not found — this channel runs without it", flush=True)
+        if DELTA_CAL_K is not None:
+            p.delta_cal_K.set(f"{DELTA_CAL_K:g}")
+        print(f"   delta cross-cal K: {p.delta_cal_K.get() or 'off'} (typing sheets)", flush=True)
         return p.run
 
     def setup_alt(p):
@@ -364,7 +371,8 @@ def run_worker(mode: str, root: Path, day: str, logdir: Path, *, block: str = ""
     # "=" form: a suffix such as "-block1" would otherwise be read as an option
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", mode, f"--root={root}", f"--day={day}",
            f"--suffix={suffix}", f"--block={block}", f"--plan={json.dumps(plan or {})}", f"--case={case}",
-           f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}", f"--alt_two_layer={int(bool(ALT_TWO_LAYER))}"]
+           f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}", f"--alt_two_layer={int(bool(ALT_TWO_LAYER))}",
+           f"--delta_cal_k={'' if DELTA_CAL_K is None else DELTA_CAL_K}"]
     log = logdir / f"{day}{suffix}_{mode}.log"
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     t0 = time.time()
@@ -458,7 +466,9 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
          f"- คะแนน Raw QC {m.get('rawqc') or '—'} (รายละเอียดใน DCT-04-Log-{day}.xlsx)",
          "- ลบ afterpulse A(R): " + (" · ".join(f"{'∥' if k == 'par' else '⊥'} {Path(f).name}"
                                               for k, f in sorted(AFTERPULSE.items())) if AFTERPULSE else "ปิด"),
-         "- ALT สองชั้น (ALT_lower_m / ALT_upper_m + δ ของแต่ละชั้น): " + ("เปิด" if ALT_TWO_LAYER else "ปิด"), ""]
+         "- ALT สองชั้น (ALT_lower_m / ALT_upper_m + δ ของแต่ละชั้น): " + ("เปิด" if ALT_TWO_LAYER else "ปิด"),
+         "- คาลิเบรต δ กับ Mini-MPL + จำแนกชนิด (ชีต Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class): K = "
+         + ("ค่าเริ่มต้นของหน้า Depolarization" if DELTA_CAL_K is None else ("ปิด" if DELTA_CAL_K <= 0 else f"{DELTA_CAL_K:g}")), ""]
     if rec.get("warnings"):
         L += ["## ⚠ ต้องดู", *[f"- {w}" for w in rec["warnings"]], ""]
     for blk in rec["blocks"]:
@@ -508,6 +518,39 @@ def append_runs(rec: Dict) -> None:
 
 
 # ---- one day ---------------------------------------------------------------------------------
+def particle_type_pics(dayd: Path, day: str, suffixes, say) -> List[str]:
+    """Daily particle-type pictures next to the Step 6 archive (<day>/pic/particle-type-<day>/):
+    TR40 two-axis classes per block (NRB workbook) and the Mini-MPL two-axis view of the day.
+    A failure is a warning only — it never fails the day."""
+    out, made = dayd / "pic" / f"particle-type-{day}", []
+    try:
+        import particle_type_gui as ptg
+    except Exception as e:
+        say(f"   [WARN] particle-type pictures skipped: {e}")
+        return made
+    for sfx in suffixes:
+        wb = dayd / "out" / f"NRB-{day}{sfx}.xlsx"
+        if wb.exists():
+            try:
+                f = out / f"ParticleType-TR40-{day}{sfx}.png"
+                ptg.render_png(f, tr40_workbook=wb, title=f"TR40 two-axis aerosol class · {day}{sfx}")
+                made.append(f.name)
+            except Exception as e:
+                say(f"   [WARN] TR40 particle-type picture {wb.name}: {e}")
+    try:
+        files = [p for p in ptg.scan_mpl(dayd / "mpl").itertuples() if p.day == day] if (dayd / "mpl").is_dir() else []
+        if files:
+            f = out / f"ParticleType-MPL-{day}.png"
+            ptg.render_png(f, mpl_paths=[p.path for p in files],
+                           title=f"Mini-MPL two-axis aerosol class (same rules as the TR40) · {day}")
+            made.append(f.name)
+    except Exception as e:
+        say(f"   [WARN] Mini-MPL particle-type picture: {e}")
+    if made:
+        say(f"   particle-type pictures: {', '.join(made)}")
+    return made
+
+
 def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, say, tick=None) -> Dict:
     """One day through every step. *tick(fraction 0..1, text)* hears where it is."""
     tick = tick or (lambda *_: None)
@@ -545,6 +588,9 @@ def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, sa
             pr = run_worker("pics", root, day, logdir, suffix=sfx)
             failed += [f"{blk['tag'] or 'day'} pictures: {x}" for x in pr.get("failed", [])]
         rec_blocks.append({"n": blk["n"], "tag": blk["tag"], "suffix": sfx, "steps": res.get("steps", [])})
+    if pics:
+        tick(0.97, f"{day}: particle-type pictures")
+        particle_type_pics(dayd, day, [b["suffix"] for b in rec_blocks if "no_signal" not in b], say)
     no_signal = bool(rec_blocks) and all("no_signal" in b for b in rec_blocks)
     rec = {"time": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "day": day, "n_raw": n_raw, "n_mpl": n_mpl,
            "blocks": rec_blocks, "failed": failed, "warnings": warnings_, "logdir": str(logdir),
@@ -738,13 +784,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--layout", default="")
     ap.add_argument("--afterpulse", default="{}")
     ap.add_argument("--alt_two_layer", type=int, default=0)
+    ap.add_argument("--delta_cal_k", default="")
     a = ap.parse_args(argv)
-    global LAYOUT, AFTERPULSE, ALT_TWO_LAYER
+    global LAYOUT, AFTERPULSE, ALT_TWO_LAYER, DELTA_CAL_K
 
     if a.worker:
         LAYOUT = a.layout or None
         AFTERPULSE = json.loads(a.afterpulse or "{}")
         ALT_TWO_LAYER = bool(a.alt_two_layer)
+        DELTA_CAL_K = float(a.delta_cal_k) if str(a.delta_cal_k).strip() else None
         return worker(a.worker, Path(a.root), a.day[0] if isinstance(a.day, list) else a.day,
                       block=a.block, suffix=a.suffix, plan=json.loads(a.plan), case=a.case)
 
@@ -756,6 +804,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     AFTERPULSE = {k: str(v if Path(v).is_absolute() else HERE / v)
                   for k, v in (cfg.get("afterpulse") or {}).items() if k in ("par", "perp") and v}
     ALT_TWO_LAYER = bool(cfg.get("alt_two_layer", False))
+    DELTA_CAL_K = float(cfg["delta_cal_K"]) if cfg.get("delta_cal_K") not in (None, "") else None
     root = Path(cfg["root"])
     today = date.today()
     if a.day:
@@ -783,6 +832,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             say("   afterpulse A(R): off (no \"afterpulse\" files in the config)")
         say(f"   ALT two layer tops: {'on' if ALT_TWO_LAYER else 'off'} (config \"alt_two_layer\")")
+        say("   delta cross-cal K: " + ("Depol page default" if DELTA_CAL_K is None else f"{DELTA_CAL_K:g}")
+            + " (config \"delta_cal_K\"; 0 = typing sheets off)")
         emit("P", 0, "Starting — copying raw files dropped into month folders")
         intake(root, dry_run=a.dry_run, say=say)
         inbox = inbox_dir(cfg)
