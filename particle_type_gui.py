@@ -138,8 +138,8 @@ def read_tr40(path: Path, k: float) -> Dict[str, object]:
             raise ValueError("this workbook has no Aerosol_class sheet; set K > 0 to type it now")
         r, t, dv = _wide(xl, "Depol_delta_v")
         _, _, nco = _wide(xl, "NRB_co")
-        R = at.r_att(r, nco.T).T
-        cls = at.mask_low(r, at.classify(k * dv, R, dmol)).astype(float)
+        R = at.r_att_tr40(r, nco.T).T
+        cls = at.mask_low(r, at.classify(at.k_of_range(r, k)[:, None] * dv, R, dmol)).astype(float)
         note = f"typed now: K {k:g}, δ_mol {dmol:g}"
     else:
         raise ValueError("no Aerosol_class or Depol_delta_v + NRB_co sheet in this workbook")

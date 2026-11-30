@@ -12,6 +12,6 @@
   "afterpulse": {"par": "<A(R) CSV for the parallel channel; a relative path is taken from the repo, e.g. file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/AfterpulseA_R-par-2026-11-25_27.csv; empty = off>",
                  "perp": "<A(R) CSV for the perpendicular channel; empty = off>"},
   "alt_two_layer": false,
-  "delta_cal_K": "<optional: TR40 delta cross-calibration on the Mini-MPL (3.22 from Nov 2026); omit = Depol page default, 0 = typing sheets off>",
+  "delta_cal_K": "<optional: TR40 delta cross-calibration on the Mini-MPL, far field (3.36 from Nov 2026; a near-range K(z) table applies below 900 m); omit = Depol page default, 0 = typing sheets off>",
   "mpl_level1_dir": "<optional, tools/alt_lab only: the synced Teams folder of Mini-MPL Level_1 .nc files (read-only); default <home>/OneDrive - NARIT/NARIT-CASR - Level_1>"
 }

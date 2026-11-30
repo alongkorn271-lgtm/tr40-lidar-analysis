@@ -1,10 +1,17 @@
 """Two-axis aerosol typing for the TR40: calibrated particle depolarization (shape) x attenuated
 scattering ratio (amount).
 
-  delta_cal = K * delta_v                       K = delta_MPL / delta_TR40 (cross-calibration on the co-located
-                                                Mini-MPL; 3.22 from the Nov 2026 nights, tools/alt_lab/delta_cal.py;
-                                                re-measure after any receiver change, e.g. the 0.2 nm filter)
-  R_att     = NRB / beta_mol, normalised to 1 at 4.5-5.5 km (no extinction correction: reads ~1.2-1.3x R)
+  delta_cal = K(z) * delta_v                    K = delta_MPL / delta_TR40 (cross-calibration on the co-located
+                                                Mini-MPL, Nov 2026 nights): 3.36 in the far field (1.0-1.5 km) and
+                                                lower near the ground (1.41 at 180 m -> 3.36 at 900 m), because the
+                                                near-field pulse makes the parallel analog undershoot (150-250 m) and
+                                                leaves an additive tail in the perpendicular channel (150-700 m), so
+                                                the raw delta reads up to 2.3x high there (tools/alt_lab/
+                                                nearfield_check.py; leave-one-night-out: delta_cal = MPL within 1-3 %
+                                                from 180 m up). Re-measure after any receiver change (0.2 nm filter).
+  R_att     = NRB / beta_mol, normalised to 1 at 4.5-5.5 km (no extinction correction: reads ~1.2-1.3x R);
+              for the TR40 divided by the near-range parallel shape (PAR_NEAR_TABLE, 0.68 at 180 m) and put
+              on the Mini-MPL scale, 1 + (R - 1) x 0.73 (R_SCALE_TR40)
   delta_p   = [(1+dm) dc R - dm (1+dc)] / [(1+dm) R - (1+dc)]     (dc = delta_cal, dm = delta_mol of the receiver)
 
 Classes (codes are stable; thresholds from typical 532 nm values — smoke / urban delta_p 0.02-0.08,
@@ -25,7 +32,12 @@ from typing import Optional
 
 import numpy as np
 
-K_DEFAULT = 3.22
+K_DEFAULT = 3.36            # far-field K (1.0-1.5 km); was 3.22 = the median over 0.5-2.5 km before K(z)
+# K(z) near the ground: median delta_MPL/delta_TR40 per 60-m layer, 87 Nov 2026 night profiles / 15 nights.
+# Constant below 180 m, K_DEFAULT above 900 m. A user K scales the whole profile (K(z) * K / K_DEFAULT).
+K_NEAR_TABLE = ((180.0, 1.41), (240.0, 1.91), (300.0, 2.27), (360.0, 2.55), (420.0, 2.81), (480.0, 2.96),
+                (540.0, 3.04), (600.0, 3.15), (660.0, 3.20), (720.0, 3.26), (780.0, 3.25), (840.0, 3.33),
+                (900.0, 3.36))
 R_REF_M = (4500.0, 5500.0)
 TYPING_RMIN_M = 150.0       # TR40 profiles start here (overlap O ~ 0.99 at 149 m); below = "no type".
                             # Typing below 200 m is fine (user, 2026-11-30), so no higher cut.
@@ -35,6 +47,30 @@ DP_SPHERICAL, DP_DUST = 0.08, 0.20
 CLASS_NAMES = ["clean air", "dense spherical (smoke / heavy haze)", "light spherical (haze)",
                "mixed (smoke/haze + dust)", "dust", "cloud", "no type"]
 CLASS_COLORS = ["#e9e7e1", "#eb6834", "#2a78d6", "#e87ba4", "#eda100", "#1baf7a", "#6f6e69"]
+
+
+# Shape of the TR40 parallel NRB against the Mini-MPL near the ground (median TR40/MPL per 60-m layer,
+# 1 = same shape as at 0.6-1.2 km; same 87 night profiles): the parallel analog undershoots after the
+# near-field pulse (0.68 at 180 m). R_att of the TR40 is divided by it; 1 above 840 m.
+PAR_NEAR_TABLE = ((180.0, 0.68), (240.0, 0.90), (300.0, 1.04), (360.0, 1.10), (420.0, 1.13), (480.0, 1.15),
+                  (540.0, 1.10), (600.0, 1.08), (660.0, 1.05), (720.0, 1.02), (780.0, 1.01), (840.0, 1.00))
+
+
+# TR40 R_att reads high against the Mini-MPL at every height: median (R_MPL - 1)/(R_TR40 - 1) = 0.73 over
+# 0.5-2.5 km (1,112 layer pairs; per night 0.58-0.80, so partly the TR40's 4.5-5.5 km reference).
+# Leave-one-night-out: same class 47 -> 69 % at 200-500 m, 85 -> 86 % at 1-2.5 km.
+R_SCALE_TR40 = 0.73
+
+
+def par_shape(r_m) -> np.ndarray:
+    z = np.array([a for a, _ in PAR_NEAR_TABLE]); v = np.array([b for _, b in PAR_NEAR_TABLE])
+    return np.interp(np.asarray(r_m, float), z, v, left=v[0], right=1.0)
+
+
+def k_of_range(r_m, k_far: float = K_DEFAULT) -> np.ndarray:
+    """K(z) on r_m: the near-range table, K_DEFAULT above 900 m, all scaled by k_far / K_DEFAULT."""
+    z = np.array([a for a, _ in K_NEAR_TABLE]); k = np.array([b for _, b in K_NEAR_TABLE])
+    return np.interp(np.asarray(r_m, float), z, k, left=k[0], right=K_DEFAULT) * (float(k_far) / K_DEFAULT)
 
 
 def r_att(r_m, nrb, ref_m=R_REF_M) -> np.ndarray:
@@ -47,6 +83,11 @@ def r_att(r_m, nrb, ref_m=R_REF_M) -> np.ndarray:
     with np.errstate(invalid="ignore"):
         norm = np.nanmedian(np.where(att[..., ref] > 0, att[..., ref], np.nan), axis=-1, keepdims=True)
     return att / np.where(norm > 0, norm, np.nan)
+
+
+def r_att_tr40(r_m, nrb_par, ref_m=R_REF_M) -> np.ndarray:
+    """TR40 R_att on the Mini-MPL scale: the near-range parallel shape removed, then (R - 1) x R_SCALE_TR40."""
+    return 1.0 + (r_att(r_m, nrb_par, ref_m) / par_shape(r_m) - 1.0) * R_SCALE_TR40
 
 
 def delta_p(delta_cal, R, delta_mol) -> np.ndarray:
@@ -85,7 +126,9 @@ def mask_low(r_m, classes, rmin_m: float = TYPING_RMIN_M) -> np.ndarray:
 
 
 def describe(k: Optional[float], delta_mol: float) -> str:
-    return (f"two-axis typing: delta_cal = {k:g} x delta_v (cross-calibrated on the Mini-MPL), R_att = NRB/beta_mol "
+    return (f"two-axis typing: delta_cal = K(z) x delta_v, K = {k:g} above 900 m and the near-range table below "
+            f"({K_NEAR_TABLE[0][1] * k / K_DEFAULT:.2f} at {K_NEAR_TABLE[0][0]:.0f} m; cross-calibrated on the Mini-MPL), "
+            f"R_att = NRB/beta_mol (TR40: near-range parallel shape removed, (R-1) x {R_SCALE_TR40}) "
             f"= 1 at {R_REF_M[0]:.0f}-{R_REF_M[1]:.0f} m, delta_p with delta_mol {delta_mol:g}; classes 0 clean "
             f"(R<{R_CLEAN}) · 1 dense spherical (dp<{DP_SPHERICAL}, R>={R_DENSE}) · 2 light spherical · 3 mixed "
             f"(dp {DP_SPHERICAL}-{DP_DUST}) · 4 dust (dp>={DP_DUST}) · 5 cloud (R>={R_CLOUD}) · 6 no type "

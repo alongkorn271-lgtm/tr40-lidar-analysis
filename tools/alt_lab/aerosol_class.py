@@ -87,9 +87,12 @@ def mpl_year():
     return D
 
 
-def tr40_vs_mpl():
-    """Same 100-m layers as delta_cal.py; R_att and delta per instrument -> class -> agreement."""
-    from delta_cal import mpl_day, LAYERS, MATCH_MIN
+def tr40_vs_mpl(near_corrections: bool = True):
+    """100-m layers from 200 m; R_att and delta per instrument -> class -> agreement. With
+    near_corrections the TR40 uses K(z) and the near-range parallel shape (aerosol_typing);
+    without, the constant K 3.22 and the plain R_att (the first version)."""
+    from delta_cal import mpl_day, MATCH_MIN
+    LAYERS = np.arange(200, 2501, 100)
     import netCDF4
     import re
     root = Path(json.load(open(REPO / "auto_config.local.json", encoding="utf-8"))["root"])
@@ -118,7 +121,8 @@ def tr40_vs_mpl():
         if len(nrb_m) != len(tm):
             continue
         Rm_all = r_att(rm, np.vstack(nrb_m))
-        Rt_all = r_att(rt, z["NRB_co"].T.astype(float))
+        Rt_all = (at.r_att_tr40 if near_corrections else at.r_att)(rt, z["NRB_co"].T.astype(float))
+        kz = at.k_of_range(rt) if near_corrections else np.full(rt.shape, 3.22)
         for j, t0 in enumerate(tt):
             if not (t0.hour >= 20 or t0.hour < 5):
                 continue
@@ -127,7 +131,7 @@ def tr40_vs_mpl():
                 continue
             dmm = np.nanmean(np.where(sxm[sel] >= 3, dvm[sel], np.nan), axis=0)
             Rmm = np.nanmean(Rm_all[sel], axis=0)
-            dvt = np.where(z["SNR_cross"][:, j] >= 3, z["Depol_delta_v"][:, j].astype(float), np.nan) * K_TR40
+            dvt = np.where(z["SNR_cross"][:, j] >= 3, z["Depol_delta_v"][:, j].astype(float), np.nan) * kz
             for a, b in zip(LAYERS[:-1], LAYERS[1:]):
                 mm, mt = (rm >= a) & (rm < b), (rt >= a) & (rt < b)
                 if np.isfinite(dmm[mm]).sum() < 3 or np.isfinite(dvt[mt]).sum() < 3:
@@ -139,7 +143,12 @@ def tr40_vs_mpl():
     P["class_tr40"] = classify(P.dv_tr40, P.R_tr40, DMOL_TR40)
     P.to_csv(H / "results" / "aerosol_class_tr40_vs_mpl.csv", index=False, encoding="utf-8-sig")
     agree = (P.class_mpl == P.class_tr40).mean() * 100
-    print(f"\nTR40 (δ × K {K_TR40}) vs MPL, same 100-m layers, Nov 2026 nights: {len(P)} pairs · same class {agree:.0f} %")
+    tag = "K(z) + near-range parallel shape" if near_corrections else "constant K 3.22, plain R_att"
+    print(f"\nTR40 ({tag}) vs MPL, 100-m layers from 200 m, Nov 2026 nights: {len(P)} pairs · same class {agree:.0f} %")
+    for lo, hi in ((200, 500), (500, 1000), (1000, 2500)):
+        q = P[(P.z_m >= lo) & (P.z_m < hi)]
+        print(f"   {lo}-{hi} m: {len(q)} pairs · same class {(q.class_mpl == q.class_tr40).mean() * 100:.0f} % · "
+              f"δ_MPL/δ_TR40cal median {np.nanmedian(q.dv_mpl / q.dv_tr40):.2f}")
     print(f"R_att TR40 / MPL median {np.nanmedian(P.R_tr40 / P.R_mpl):.2f}")
     print(pd.crosstab(pd.Series(np.array(CLASSES)[P.class_mpl], name="MPL"),
                       pd.Series(np.array(CLASSES)[P.class_tr40], name="TR40")).to_string())
@@ -208,6 +217,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["plot"]:          # redraw from the saved results
         D = pd.read_csv(H / "results" / "aerosol_class_mpl_layers.csv").set_index(["season", "layer"])
         plot(D, pd.read_csv(H / "results" / "aerosol_class_tr40_vs_mpl.csv"))
+    elif sys.argv[1:] == ["agree"]:       # TR40 vs MPL only: before / after the near-range corrections
+        tr40_vs_mpl(False)
+        tr40_vs_mpl(True)
     else:
         D = mpl_year()
         P = tr40_vs_mpl()

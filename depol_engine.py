@@ -826,8 +826,9 @@ def build_daily_depol_from_folders(
     median pretrigger analog of the run's night profiles (photon background below
     the day/night switch); without either the check is skipped and logged.
 
-    `delta_cal_K` (default aerosol_typing.K_DEFAULT; 0 or negative = off) adds four sheets after
-    the existing ones: Depol_delta_v_cal (K x delta_v, cross-calibrated on the Mini-MPL), R_att
+    `delta_cal_K` (default aerosol_typing.K_DEFAULT, the far-field K; 0 or negative = off) adds four
+    sheets after the existing ones: Depol_delta_v_cal (K(z) x delta_v, cross-calibrated on the Mini-MPL,
+    with the near-range K table of aerosol_typing), R_att
     (NRB_co / beta_mol = 1 at 4.5-5.5 km), Depol_delta_p and Aerosol_class (two-axis codes 0-6,
     aerosol_typing.py). Existing sheets are unchanged.
 
@@ -1338,8 +1339,8 @@ def build_daily_depol_from_folders(
             dv = df_delta_v.drop(columns="Range(m)").to_numpy(float)          # range x time
             nco = df_nrb_co.drop(columns="Range(m)").to_numpy(float)
             r_arr = np.asarray(ref_r, float)
-            ratt = _at.r_att(r_arr, nco.T).T
-            dcal = k_cal * dv
+            ratt = _at.r_att_tr40(r_arr, nco.T).T                              # near-range ∥ shape removed
+            dcal = _at.k_of_range(r_arr, k_cal)[:, None] * dv                  # K(z): near-range table
             typing_sheets = {"Depol_delta_v_cal": _frame([dcal[:, j] for j in range(dcal.shape[1])]),
                              "R_att": _frame([ratt[:, j] for j in range(ratt.shape[1])]),
                              "Depol_delta_p": _frame([c for c in _at.delta_p(dcal, ratt, delta_mol).T]),

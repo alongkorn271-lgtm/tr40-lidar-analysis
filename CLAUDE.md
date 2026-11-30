@@ -56,7 +56,7 @@ auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOM
 particle_type_gui.py       ParticleTypePage = sidebar Step 8 "Particle type": TR40 two-axis classes (NRB workbook
                            Aerosol_class, or typed on the fly for old workbooks) and Mini-MPL (two-axis / SigmaMPL
                            classes); render_png() makes Auto run's daily pictures; loads nothing at init
-aerosol_typing.py          two-axis typing: δ_cal = K·δ (K = 3.22 vs Mini-MPL), R_att, δp, classes 0–6; the Depol
+aerosol_typing.py          two-axis typing: δ_cal = K(z)·δ (3.36 far field, vs Mini-MPL), R_att, δp, classes 0–6; the Depol
                            step writes Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class (appended sheets)
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
@@ -78,12 +78,16 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   `particle_type` is a δ_v threshold set in the MPL PC's PC.txt, not given in the manual.
 - **UI labels are ∥/⊥**, but sheet names / columns / filenames / variables stay
   `co`/`cross`. Keep that split.
-- **Profiles start at 150 m** (overlap O≈0.99 at 149 m); the ∥ chain reads low to
-  ~340 m — still open.
+- **Profiles start at 150 m** (overlap O≈0.99 at 149 m). **Near-range artefact diagnosed** (2026-11-30,
+  tools/alt_lab/nearfield_check.py, 87 Nov night profiles vs the Mini-MPL): the near-field pulse (∥ analog at
+  the 500 mV rail to ~116 m) makes the ∥ channel undershoot at 150–250 m (0.68× at 180 m) and leaves an
+  additive tail in ⊥ (1.6× at 150–300 m, gone by ~800 m), so the raw δ reads up to 2.3× high near the
+  ground. The typing corrects it (aerosol_typing: K(z), the ∥ shape table, R scale). NRB / δ sheets
+  stay uncorrected; a raw-level (afterpulse-type) fix is still open.
 - **Glue slope is an instrument constant** (~86 ∥ / ~95 ⊥); use robust median +
   night-gain pass. δ reads low = calibration, not a bug: against the co-located Mini-MPL
-  K = δ_MPL/δ_TR40 = 3.22 (15 Nov 2026 nights, 0.5–1.9 km, night-to-night CV 15 %;
-  tools/alt_lab/delta_cal.py). Re-measure K after the 0.2 nm filter.
+  K = δ_MPL/δ_TR40 = 3.36 above 900 m (1.41 at 180 m, see the near-range note; Nov 2026 nights,
+  night-to-night CV 15 %; tools/alt_lab/delta_cal.py + nearfield_check.py). Re-measure after the 0.2 nm filter.
 - **Dead-time τ ≈ 4.8 ns** (measured); stderr propagates through dead-time as
   σ/(1−Nτ)² (Licel §9.3).
 - **The laser fires at 20 Hz** although the header's laser-frequency field says 0010

@@ -75,7 +75,7 @@ Loop raw testing-2026\                 ← root: สร้างเองคร�
 | `pics` | ทำรูปหรือไม่ | `true` |
 | `skip_days` | (ไม่บังคับ) วันที่ห้ามดึงและห้ามรัน | `["2026-11-25", "2026-11-26", "2026-11-27"]` (วันทดสอบ afterpulse) |
 | `alt_two_layer` | (ไม่บังคับ) ALT รายงานยอดสองชั้น (`ALT_lower_m`, `ALT_upper_m`) + δ ของแต่ละชั้น + ชื่อชั้นและ `PBL_m` / `RL_top_m` ตามช่วงเวลา (S5) เป็นคอลัมน์ใหม่ใน ALT-<วัน>.xlsx | `false` · เปิดแล้วใน config ของเรา 30/11/2569 (ดู `docs/pbl_layer_roadmap.md`) |
-| `delta_cal_K` | (ไม่บังคับ) ตัวคูณคาลิเบรต δ ของ TR40 เทียบ Mini-MPL ใช้ทำชีต `Depol_delta_v_cal`, `R_att`, `Depol_delta_p`, `Aerosol_class` (จำแนกชนิดสองแกน) ในไฟล์ NRB · ไม่ใส่ = ค่าเริ่มต้นของหน้า Depolarization (3.22) · 0 = ปิด · ต้องวัดใหม่หลังเปลี่ยน filter | `3.22` |
+| `delta_cal_K` | (ไม่บังคับ) ตัวคูณคาลิเบรต δ ของ TR40 เทียบ Mini-MPL ใช้ทำชีต `Depol_delta_v_cal`, `R_att`, `Depol_delta_p`, `Aerosol_class` (จำแนกชนิดสองแกน) ในไฟล์ NRB · ไม่ใส่ = ค่าเริ่มต้นของหน้า Depolarization (3.36 ช่วงไกล + ตาราง K(z) ใกล้พื้น) · 0 = ปิด · ต้องวัดใหม่หลังเปลี่ยน filter | `3.36` |
 | `afterpulse` | (ไม่บังคับ) ไฟล์ A(R) ที่ลบใน Step 3 แยก `par` (∥) / `perp` (⊥) · ไม่ใส่ = ไม่ลบ | ไฟล์ใน repo `file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/` (path แบบ relative นับจากโฟลเดอร์ repo · ค่า ≈ 0 ใส่ไว้ให้ครบทุกพจน์ของสมการ NRB · สคริปต์ที่สร้างอยู่ `tools/afterpulse/`) |
 
 - **path:** ใน JSON ใช้ `/` คั่น path หรือใช้ `\\` (สองตัว) แทน `\`

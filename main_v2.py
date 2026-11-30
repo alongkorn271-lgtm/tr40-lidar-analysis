@@ -7946,11 +7946,12 @@ class Step6Page(ctk.CTkFrame):
         FieldRow(f, "cal R_min (m)", self.cal_rmin_m).grid(row=0, column=0, sticky="ew", padx=(0, 6))
         FieldRow(f, "cal R_max (m)", self.cal_rmax_m).grid(row=0, column=1, sticky="ew", padx=(6, 0))
         f = frame()
-        ctk.CTkLabel(f, text="δ cross-cal K (× δ, vs Mini-MPL):", font=theme.F_SMALL,
+        ctk.CTkLabel(f, text="δ cross-cal K far field (× δ, vs Mini-MPL):", font=theme.F_SMALL,
                      text_color=theme.TEXT_SECONDARY).grid(row=0, column=0, padx=(0, 8))
         ctk.CTkEntry(f, textvariable=self.delta_cal_K, width=90, **theme.input_style()).grid(row=0, column=1, sticky="w")
-        note("K = δ_MPL / δ_TR40 measured on the co-located Mini-MPL (3.22, Nov 2026 nights; "
-             "tools/alt_lab/delta_cal.py). It adds the sheets Depol_delta_v_cal, R_att, Depol_delta_p and "
+        note("K = δ_MPL / δ_TR40 measured on the co-located Mini-MPL (far field 3.36, Nov 2026 nights). Below "
+             "900 m a K(z) table applies (1.41 at 180 m): the near-field pulse makes the raw δ read high there "
+             "(tools/alt_lab/nearfield_check.py). It adds the sheets Depol_delta_v_cal, R_att, Depol_delta_p and "
              "Aerosol_class (two-axis typing: δp × R_att, see the Particle type page). Existing sheets are "
              "unchanged. Empty or 0 = off. Re-measure K after any receiver change (e.g. the 0.2 nm filter).",
              pady=(0, 8))
