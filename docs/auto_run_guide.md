@@ -74,7 +74,8 @@ Loop raw testing-2026\                 ← root: สร้างเองคร�
 | `lookback_days` | ดึงและรันย้อนหลังกี่วัน | `14` |
 | `pics` | ทำรูปหรือไม่ | `true` |
 | `skip_days` | (ไม่บังคับ) วันที่ห้ามดึงและห้ามรัน | `["2026-11-25", "2026-11-26", "2026-11-27"]` (วันทดสอบ afterpulse) |
-| `afterpulse` | (ไม่บังคับ) ไฟล์ A(R) ที่ลบใน Step 3 แยก `par` (∥) / `perp` (⊥) · ไม่ใส่ = ไม่ลบ | ไฟล์ใน `<root>/Afterpulse/AfterpulseTest-2026-11-25_27/` (ค่า ≈ 0 ใส่ไว้ให้ครบทุกพจน์ของสมการ NRB) |
+| `alt_two_layer` | (ไม่บังคับ) ALT รายงานยอดสองชั้น (`ALT_lower_m`, `ALT_upper_m`) + δ ของแต่ละชั้น + ชื่อชั้นและ `PBL_m` / `RL_top_m` ตามช่วงเวลา (S5) เป็นคอลัมน์ใหม่ใน ALT-<วัน>.xlsx | `false` (ดู `docs/pbl_layer_roadmap.md`) |
+| `afterpulse` | (ไม่บังคับ) ไฟล์ A(R) ที่ลบใน Step 3 แยก `par` (∥) / `perp` (⊥) · ไม่ใส่ = ไม่ลบ | ไฟล์ใน repo `file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/` (path แบบ relative นับจากโฟลเดอร์ repo · ค่า ≈ 0 ใส่ไว้ให้ครบทุกพจน์ของสมการ NRB · สคริปต์ที่สร้างอยู่ `tools/afterpulse/`) |
 
 - **path:** ใน JSON ใช้ `/` คั่น path หรือใช้ `\\` (สองตัว) แทน `\`
 - **ลิงก์ share:** อยู่ได้แค่ในไฟล์ `auto_config.local.json` บนเครื่องเท่านั้น

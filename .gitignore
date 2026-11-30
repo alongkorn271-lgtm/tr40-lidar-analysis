@@ -47,6 +47,7 @@ _*.csv
 Licel_TCPIP_Python/
 # Large input data (AERONET / Mini-MPL raw) — not source code, fetch separately
 MPL data/
+MPL file/
 
 # ─── Logs ─────────────────────────────────────────────────────────────────
 *.log

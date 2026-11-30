@@ -2720,6 +2720,8 @@ class Step3Page(ctk.CTkFrame):
         self.depol_ice_thr = tk.StringVar(value="0.35")
         self.depol_confirm = tk.BooleanVar(value=False)
         self.depol_confirm_tol = tk.StringVar(value="300")
+        # two layer tops (ALT_lower_m / ALT_upper_m) + delta of each layer — new columns only
+        self.alt_two_layer = tk.BooleanVar(value=False)
 
         self._build_ui()
         app_state.register_cb(self._on_state_change)
@@ -3028,6 +3030,7 @@ class Step3Page(ctk.CTkFrame):
                 self.depol_confirm, side="left")
         ctk.CTkEntry(dp_row2, textvariable=self.depol_confirm_tol, width=60,
                      **theme.input_style()).pack(side="left", padx=(8, 4))
+        _add_cb(dp_row2, "Two layer tops + δ + layer names (S5)", self.alt_two_layer, side="left")
 
         # ── Same-method comparison against the MPL ─────────────────────────
         ctk.CTkLabel(
@@ -3297,6 +3300,9 @@ class Step3Page(ctk.CTkFrame):
                     if bool(self.depol_confirm.get()):
                         cmd += ["--depol_confirm",
                                 "--depol_confirm_tol_m", str(self.depol_confirm_tol.get())]
+                # two layer tops (the layer delta needs the depol file above)
+                if bool(self.alt_two_layer.get()):
+                    cmd.append("--two_layer")
                 # ── Signal quality: SNR-trusted-range cap (reads the NRB 'SNR' sheet) ──
                 if bool(self.snr_cap.get()):
                     cmd += ["--snr_cap", "--snr_sheet", "SNR",

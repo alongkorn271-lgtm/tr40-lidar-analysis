@@ -9,6 +9,8 @@
   "skip_days": [],
   "env_log_dir": "<the team's laser-env-weather folder: laser data log + all-sky status>",
   "raw_inbox": "<folder the TR40 raw files are put into, e.g. <root>/Raw data (always copied into the day folders, never moved)>",
-  "afterpulse": {"par": "<A(R) CSV for the parallel channel, e.g. <root>/Afterpulse/.../AfterpulseA_R-par-....csv; empty = off>",
-                 "perp": "<A(R) CSV for the perpendicular channel; empty = off>"}
+  "afterpulse": {"par": "<A(R) CSV for the parallel channel; a relative path is taken from the repo, e.g. file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/AfterpulseA_R-par-2026-11-25_27.csv; empty = off>",
+                 "perp": "<A(R) CSV for the perpendicular channel; empty = off>"},
+  "alt_two_layer": false,
+  "mpl_level1_dir": "<optional, tools/alt_lab only: the synced Teams folder of Mini-MPL Level_1 .nc files (read-only); default <home>/OneDrive - NARIT/NARIT-CASR - Level_1>"
 }

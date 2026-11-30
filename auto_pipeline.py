@@ -63,9 +63,12 @@ def emit(kind: str, *parts) -> None:
 # Day folders sit at <root>/<day> or, with "month_folders": "month-name", at <root>/<Month-YYYY>/<day>.
 # Set once per process (main from the config, a worker from --layout).
 LAYOUT: Optional[str] = None
-# Afterpulse A(R) files for Step 3 ("afterpulse": {"par": csv, "perp": csv} in the config; empty = off).
-# Set once per process (main from the config, a worker from --afterpulse).
+# Afterpulse A(R) files for Step 3 ("afterpulse": {"par": csv, "perp": csv} in the config; empty = off;
+# a relative path is taken from the repo folder). Set once per process (main from the config, a
+# worker from --afterpulse, which gets the resolved paths).
 AFTERPULSE: Dict[str, str] = {}
+# Step 4 two layer tops + delta of each layer ("alt_two_layer": true in the config; default off).
+ALT_TWO_LAYER = False
 
 
 def dpath(root: Path, day: str) -> Path:
@@ -258,6 +261,8 @@ def worker(mode: str, root: Path, day: str, *, block: Optional[str], suffix: str
 
     def setup_alt(p):
         p.out_path.set(str(OUT / f"ALT-{day}{suffix}.xlsx"))
+        if ALT_TWO_LAYER:
+            p.alt_two_layer.set(True)
         if not mpl_book.exists():               # the default dual mode needs the MPL's rmin/rmax
             p.detection_mode.set("auto_no_mpl")
             print("   ALT: no MPL book for this day -> auto_no_mpl", flush=True)
@@ -359,7 +364,7 @@ def run_worker(mode: str, root: Path, day: str, logdir: Path, *, block: str = ""
     # "=" form: a suffix such as "-block1" would otherwise be read as an option
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", mode, f"--root={root}", f"--day={day}",
            f"--suffix={suffix}", f"--block={block}", f"--plan={json.dumps(plan or {})}", f"--case={case}",
-           f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}"]
+           f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}", f"--alt_two_layer={int(bool(ALT_TWO_LAYER))}"]
     log = logdir / f"{day}{suffix}_{mode}.log"
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     t0 = time.time()
@@ -452,7 +457,8 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
          f"- ไฟล์ raw {rec['n_raw']} · ไฟล์ MPL {rec['n_mpl']} · ชุดค่าตั้ง {len(rec['blocks']) or '-'}",
          f"- คะแนน Raw QC {m.get('rawqc') or '—'} (รายละเอียดใน DCT-04-Log-{day}.xlsx)",
          "- ลบ afterpulse A(R): " + (" · ".join(f"{'∥' if k == 'par' else '⊥'} {Path(f).name}"
-                                              for k, f in sorted(AFTERPULSE.items())) if AFTERPULSE else "ปิด"), ""]
+                                              for k, f in sorted(AFTERPULSE.items())) if AFTERPULSE else "ปิด"),
+         "- ALT สองชั้น (ALT_lower_m / ALT_upper_m + δ ของแต่ละชั้น): " + ("เปิด" if ALT_TWO_LAYER else "ปิด"), ""]
     if rec.get("warnings"):
         L += ["## ⚠ ต้องดู", *[f"- {w}" for w in rec["warnings"]], ""]
     for blk in rec["blocks"]:
@@ -731,12 +737,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--plan", default="{}"); ap.add_argument("--case", default="auto")
     ap.add_argument("--layout", default="")
     ap.add_argument("--afterpulse", default="{}")
+    ap.add_argument("--alt_two_layer", type=int, default=0)
     a = ap.parse_args(argv)
-    global LAYOUT, AFTERPULSE
+    global LAYOUT, AFTERPULSE, ALT_TWO_LAYER
 
     if a.worker:
         LAYOUT = a.layout or None
         AFTERPULSE = json.loads(a.afterpulse or "{}")
+        ALT_TWO_LAYER = bool(a.alt_two_layer)
         return worker(a.worker, Path(a.root), a.day[0] if isinstance(a.day, list) else a.day,
                       block=a.block, suffix=a.suffix, plan=json.loads(a.plan), case=a.case)
 
@@ -745,7 +753,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     import auto_fetch
     cfg = auto_fetch.load_config(a.config)
     LAYOUT = cfg.get("month_folders") or None
-    AFTERPULSE = {k: str(v) for k, v in (cfg.get("afterpulse") or {}).items() if k in ("par", "perp") and v}
+    AFTERPULSE = {k: str(v if Path(v).is_absolute() else HERE / v)
+                  for k, v in (cfg.get("afterpulse") or {}).items() if k in ("par", "perp") and v}
+    ALT_TWO_LAYER = bool(cfg.get("alt_two_layer", False))
     root = Path(cfg["root"])
     today = date.today()
     if a.day:
@@ -772,6 +782,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 say(f"   afterpulse A(R) {k}: {Path(f).name}" + ("" if Path(f).is_file() else " — NOT FOUND, that channel runs without it"))
         else:
             say("   afterpulse A(R): off (no \"afterpulse\" files in the config)")
+        say(f"   ALT two layer tops: {'on' if ALT_TWO_LAYER else 'off'} (config \"alt_two_layer\")")
         emit("P", 0, "Starting — copying raw files dropped into month folders")
         intake(root, dry_run=a.dry_run, say=say)
         inbox = inbox_dir(cfg)

@@ -39,7 +39,9 @@ licel_binary_reader.py     decode raw Licel TR binary directly (dual-PMT)
 mpl_reader.py              Mini-MPL .nc ingest (netCDF4)
 overlap.py / overlap_function.py   overlap O(R);  afterpulse.py  afterpulse A(R)
 depol_engine.py            depolarization (co/cross, δ)
-pbl_engine.py              PBL/ALT edge detection (FFT low-pass + HWCT Haar)
+pbl_engine.py              PBL/ALT edge detection (FFT low-pass + HWCT Haar); --two_layer adds ALT_lower_m /
+                           ALT_upper_m (height-adaptive Haar) + per-layer delta_v / R_att / delta_p, and the S5 layer
+                           names + PBL_m / RL_top_m by sun-based period (new columns; existing ones unchanged)
 layer_classifier.py        cloud / layer classification
 fernald_engine.py          Fernald/Klett inversion → β_aer, α_aer, AOD
 aeronet_loader.py          AERONET AOD for constraint/validation
@@ -54,6 +56,8 @@ auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOM
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
 docs/                      analog range & HV, depol calibration, Licel stderr notes; auto_run_guide.md (Thai how-to)
+tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache from the team folder, gitignored;
+                           README has the Nov 2026 results: height-adaptive Haar window is the current best)
 ```
 
 ## Critical gotchas (do NOT relearn the hard way — from memory)
@@ -91,9 +95,15 @@ docs/                      analog range & HV, depol calibration, Licel stderr no
   COPIED into `<day>/raw`, and Step 1's "Move" applies to Mini-MPL only; a day re-runs
   whenever its raw/mpl file set changes, and only after it has ended (local midnight). Mini-MPL is
   fetched only for days with TR40 raw (`mpl_all_days` to override); MPL-only days are not run.
-  Step 3 subtracts the A(R) CSVs named in config `afterpulse` (`par`/`perp`). Since 2026-11-30 these are
-  the 25–27 Nov 2026 roof-closed test files. They are ≈ 0, so every NRB term is present, but they are
-  not a real afterpulse calibration (the test flash was ~10⁵–10⁶× smaller than the near field).
+  Step 3 subtracts the A(R) CSVs named in config `afterpulse` (`par`/`perp`; a relative path is taken
+  from the repo). Since 2026-11-30 these are the 25–27 Nov 2026 roof-closed test files, kept in the repo
+  at `file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/` (scripts in `tools/afterpulse/`).
+  They are ≈ 0, so every NRB term is present, but they are not a real afterpulse calibration (the test
+  flash was ~10⁵–10⁶× smaller than the near field).
+- **Source data is read-only for ad-hoc work** (user, 2026-11-30): analysis files, ports and
+  calibration files go in this repo. Never write them into the team drive or the synced Teams/OneDrive
+  MPL folder (`OneDrive - NARIT\NARIT-CASR - Level_1`). Auto run's designed outputs to `root` are
+  the exception.
   The pipeline drives the GUI pages headless (one process per step group); a page change that
   breaks `auto_pipeline.worker` breaks the run.
 
