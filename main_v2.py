@@ -181,6 +181,12 @@ try:
     _HAS_ELS = True
 except Exception:
     _HAS_ELS = False
+# Auto run (fetch + every step, unattended) as its own sidebar page — auto_run_gui.py
+try:
+    from auto_run_gui import AutoRunPage as _AutoRunPage
+    _HAS_AUTORUN = True
+except Exception:
+    _HAS_AUTORUN = False
 
 # Matplotlib (Step 2 + Step 4 plots)
 import matplotlib
@@ -498,6 +504,11 @@ NAV_ITEMS = [
     ("step4", "Display / Visualize", "🌈"),  # 6
     ("step7", "Validation",          "✅"),  # 7
 ]
+# Not a step: it runs all of them for the chosen days (auto_pipeline.py), so it gets its
+# own sidebar section instead of a step number.
+AUTO_NAV_ITEMS = [
+    ("autorun", "Auto run", "🤖"),
+]
 
 
 class Sidebar(ctk.CTkFrame):
@@ -574,6 +585,24 @@ class Sidebar(ctk.CTkFrame):
             btn.grid(row=2 + i, column=0, sticky="ew", padx=12, pady=2)
             self._nav_buttons[step_id] = btn
 
+        # ── Automation section ────────────────────────────────────────────
+        n = len(NAV_ITEMS)
+        self.section_label2 = ctk.CTkLabel(
+            self, text="AUTOMATION", font=(theme.FONT_FAMILY, 10, "bold"),
+            text_color=theme.TEXT_MUTED, anchor="w",
+        )
+        if _HAS_AUTORUN:
+            self.section_label2.grid(row=2 + n, column=0, sticky="ew", padx=24, pady=(20, 8))
+            for i, (sid, label, icon) in enumerate(AUTO_NAV_ITEMS):
+                self._full_text[sid] = f"  {icon}   {label}"
+                self._icon_text[sid] = f" {icon}"
+                btn = ctk.CTkButton(
+                    self, text=self._full_text[sid], command=lambda s=sid: self.on_navigate(s),
+                    **theme.nav_item_style(active=False),
+                )
+                btn.grid(row=3 + n + i, column=0, sticky="ew", padx=12, pady=2)
+                self._nav_buttons[sid] = btn
+
         # ── User profile (bottom) ─────────────────────────────────────────
         self.profile = ctk.CTkFrame(self, fg_color=theme.CREAM_SOFT,
                                     corner_radius=theme.RADIUS_BUTTON, height=56)
@@ -625,12 +654,15 @@ class Sidebar(ctk.CTkFrame):
         if self.collapsed:
             self.logo_sub.grid_remove()
             self.section_label.grid_remove()
+            self.section_label2.grid_remove()
             self.profile_name.grid_remove()
             self.profile_sub.grid_remove()
             self.logo_main.configure(text="L")
         else:
             self.logo_sub.grid()
             self.section_label.grid()
+            if _HAS_AUTORUN:
+                self.section_label2.grid()
             self.profile_name.grid()
             self.profile_sub.grid()
             self.logo_main.configure(text="LiDAR")
@@ -772,7 +804,9 @@ class Step1Page(ctk.CTkFrame):
             text=("<root>/<YYYY-MM-DD>/raw · mpl · out. Every file goes to the folder of its own local "
                   "date — one UTC folder of MPL files fills two days (00:00–06:55 lands in the next "
                   "day's mpl/). Files already in place are skipped and nothing is overwritten; each copy "
-                  "or move is logged in <root>/_manifest-organize.csv. The output below goes to <day>/out/."),
+                  "or move is logged in <root>/_manifest-organize.csv. Move applies to the Mini-MPL files "
+                  "only: Licel raw files are always copied, so the originals stay. "
+                  "The output below goes to <day>/out/."),
             font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w", justify="left",
         )).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         return card
@@ -998,14 +1032,17 @@ class Step1Page(ctk.CTkFrame):
         self._safe(self._log, f"Day folder: {dayd}  ({mode} · files already in place are skipped)")
         jobs = [("MPL", "mpl", src)] + ([("raw", "raw", Path(raw_src))] if raw_src else [])
         for what, kind, folder in jobs:
-            counts = _dayf.apply(_dayf.plan(folder, root, kind), root, mode=mode,
+            kmode = "copy" if kind == "raw" else mode      # the instrument's raw files are never moved
+            counts = _dayf.apply(_dayf.plan(folder, root, kind), root, mode=kmode,
                                  log=lambda m: self._safe(self._log, m))
             if not counts:
                 self._safe(self._log, f"   {what}: no {what} files in {folder}")
+            elif kind == "raw" and mode == "move":
+                self._safe(self._log, "   raw: copied, not moved — the original raw files stay in the source")
             for d, c in counts.items():
                 self._safe(self._log, f"   {what} → {d}/{kind}: {c['new']} new, {c['same']} already there"
                            + (f" ({c['dup']} identical copies left in the source)"
-                              if mode == "move" and c.get("dup") else "")
+                              if kmode == "move" and c.get("dup") else "")
                            + (f", {c['conflict']} left alone (a different file has that name)"
                               if c["conflict"] else "") + ("" if d == day else "  (another day)"))
         return dayd
@@ -3482,8 +3519,10 @@ class Step4Page(ctk.CTkFrame):
         self.rti_tickN_var = tk.StringVar(value="2")
         # RTI display starts at 120 m (real valid-NRB floor) — display crop only;
         # the workbook data is untouched. Applies to both Prototype and MPL RTI.
+        # Top at 15 km (team request 2026-11-03): the Mini-MPL book reaches 15.02 km and
+        # the prototype NRB 30 km. The auto run's picture archive uses these defaults too.
         self.rti_ymin_var = tk.StringVar(value="120")
-        self.rti_ymax_var = tk.StringVar(value="10000")
+        self.rti_ymax_var = tk.StringVar(value="15000")
         self.rti_ytick_var = tk.StringVar(value="1000")
         self.prof_xmin_var = tk.StringVar(value="0")
         self.prof_xmax_var = tk.StringVar(value="15000")
@@ -3491,9 +3530,10 @@ class Step4Page(ctk.CTkFrame):
         self.prof_ymax_var = tk.StringVar(value="1")
         self.prof_ytick_var = tk.StringVar(value="0.1")
         self.alt_tickN_var = tk.StringVar(value="2")
+        # 15 km like every other height axis (team request 2026-11-03)
         self.alt_ymin_var = tk.StringVar(value="120")
-        self.alt_ymax_var = tk.StringVar(value="5000")
-        self.alt_ytick_var = tk.StringVar(value="500")
+        self.alt_ymax_var = tk.StringVar(value="15000")
+        self.alt_ytick_var = tk.StringVar(value="1000")
         self.log_nrb_axis_var = tk.BooleanVar(value=False)
         self.log_base_var = tk.StringVar(value="10")
         # Titles hold the BASE name only; the date/time range is appended
@@ -4766,6 +4806,15 @@ class Step4Page(ctk.CTkFrame):
                 t += ytick
         return ticks
 
+    def _prof_xlim(self, ax):
+        """Height axis of a saved per-time figure (prototype set, MPL set, NRB compare):
+        Prof xmin..xmax, 0-15 km by default — the window the live profile panel shows.
+        Without it the axis ran to the end of the data (30 km for the prototype)."""
+        xmin = _r4_float(self.prof_xmin_var.get())
+        xmax = _r4_float(self.prof_xmax_var.get())
+        if xmin is not None and xmax is not None and xmax > xmin:
+            ax.set_xlim(xmin, xmax)
+
     def _title_date_suffix(self):
         """'YYYY-MM-DD (HH:MM-HH:MM)' single day, else 'start -- end', from the
         loaded prototype timeline. Empty when nothing is loaded. When the
@@ -5695,6 +5744,17 @@ class Step4Page(ctk.CTkFrame):
         # A full-amplitude (=1) profile deflects 0.8 of the slot spacing, so even the
         # widest near-field spike stops short of the next profile → no overlap.
         xscale = gap * 0.8
+        # Each profile is normalised by its max in the lower troposphere (0.15-6 km),
+        # so a brighter cirrus or far-range noise above 6 km reads 3-10x (10 Nov 2026:
+        # up to 10.6 on ⊥) and ran across many slots once the axis reached 15 km. The
+        # deflection is capped at the colour-bar top (vmax, 1 by default) — a flat
+        # full-width stretch here is the dark red of the heatmap RTI.
+        try:
+            vtop = float(self.vmax_var.get())
+        except Exception:
+            vtop = 1.0
+        if not (np.isfinite(vtop) and vtop > 0):
+            vtop = 1.0
         ymin = _r4_float(self.rti_ymin_var.get()); ymax = _r4_float(self.rti_ymax_var.get())
         y0, y1 = (ymin, ymax) if (ymin is not None and ymax is not None and ymax > ymin) \
             else (float(np.nanmin(r)), float(np.nanmax(r)))
@@ -5709,12 +5769,12 @@ class Step4Page(ctk.CTkFrame):
             if not mp.any():
                 continue
             ax.axvline(x0, color="#c9ced6", lw=0.5, zorder=1)
-            xp = x0 + xscale * np.clip(yp, 0.0, None)
+            xp = x0 + xscale * np.clip(yp / vtop, 0.0, 1.0)
             if Zm is not None and i < Zm.shape[1]:
                 ym = Zm[:, i].astype(float)
                 mm = np.isfinite(ym) & (r >= y0) & (r <= y1)
                 if mm.any():
-                    xm = x0 + xscale * np.clip(ym, 0.0, None)
+                    xm = x0 + xscale * np.clip(ym / vtop, 0.0, 1.0)
                     both = mp & mm
                     ax.fill_betweenx(r[both], xm[both], xp[both],
                                      color="#8a8f98", alpha=0.30, lw=0, zorder=2)
@@ -6039,6 +6099,7 @@ class Step4Page(ctk.CTkFrame):
                 if ax.has_data():
                     ax.legend()
                 ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+                self._prof_xlim(ax)
                 if "raw" not in ch_key:   # NRB is normalised — hard 0-1
                     ax.set_ylim(0, 1)
                 self._savefig(fig, Path(folder) / f"MPL_{tag}_{tlabel}{ext}", dpi)
@@ -6108,6 +6169,7 @@ class Step4Page(ctk.CTkFrame):
             if ax.has_data():
                 ax.legend()
             ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+            self._prof_xlim(ax)
             if norm:   # normalised NRB — hard 0-1
                 ax.set_ylim(0, 1)
             self._savefig(fig, Path(folder) / fname, dpi)
@@ -6203,6 +6265,7 @@ class Step4Page(ctk.CTkFrame):
                     if ax.has_data():
                         ax.legend()
                     ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+                    self._prof_xlim(ax)
                     ax.set_ylim(0, 1)   # NRB is normalised — hard 0-1 (far-range
                     #                     R^2 background would otherwise exceed 1)
                     tl = thm.replace(":", "").replace(" ", "_").replace("-", "")
@@ -8305,8 +8368,15 @@ class Step6Page(ctk.CTkFrame):
                 ov_arr = ap_co_arr = ap_cr_arr = None
                 try:
                     pairs0 = _depol_resolve(Path(co), Path(cross), pattern=pat)
-                    if pairs0:
-                        _, first_co, first_cr, _ = pairs0[0]
+                    first_co = pairs0[0][1] if pairs0 else None
+                    if first_co is None and (dual or single is not None):
+                        # 2-PMT / single-channel input has no co/cross pairs to resolve (one
+                        # folder of raw files), so O(R) and A(R) were silently never built. The
+                        # range axis only needs one file of the instrument: same grid for all.
+                        src = Path(cross if single == "perp" else co)
+                        cand = [src] if src.is_file() else _depol_glob(src, pat)
+                        first_co = cand[0] if cand else None
+                    if first_co is not None:
                         r_axis = self._range_axis_for(
                             first_co, pbins, dr_m=raw_p["dr_m"],
                             first_signal_range_m=raw_p["first_signal_range_m"],
@@ -10681,8 +10751,18 @@ class App(ctk.CTk):
         self.pages["step5"] = Step5Page(self.content, self.app_state)
         self.pages["step6"] = Step6Page(self.content, self.app_state)
         self.pages["step7"] = Step7Page(self.content, self.app_state)
+        if _HAS_AUTORUN:
+            self.pages["autorun"] = _AutoRunPage(self.content, self.app_state)
 
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.show_step("step1")
+
+    def _on_close(self):
+        """Closing while an auto run is going asks first (and stops it)."""
+        page = self.pages.get("autorun")
+        if page is not None and not page.confirm_close():
+            return
+        self.destroy()
 
     @staticmethod
     def _desc_for(step_id: str) -> str:
@@ -10695,6 +10775,7 @@ class App(ctk.CTk):
             "step4": "Display / Visualize — RTI, profile comparison, ALT overlay.",
             "step5": "Fernald/Klett inversion — aerosol backscatter, extinction, AOD.",
             "step6": "Depolarization ratio + aerosol typing from parallel / perpendicular .dat files.",
+            "autorun": "Fetch new files and run every changed day through all steps, unattended.",
         }.get(step_id, "")
 
     def show_step(self, step_id: str):
@@ -10707,6 +10788,9 @@ class App(ctk.CTk):
         self.pages[step_id].grid(row=0, column=0, sticky="nsew")
         self._current_page = step_id
         self.sidebar.set_active(step_id)
+        on_show = getattr(self.pages[step_id], "on_show", None)
+        if callable(on_show):
+            on_show()
 
 
 def main():

@@ -43,6 +43,8 @@ NOWRAP = Alignment(horizontal="left", vertical="center", wrap_text=False)
 HEAD_FILL = PatternFill("solid", fgColor="1F3864")
 SUB_FILL = PatternFill("solid", fgColor="D9E1F2")
 INPUT_FILL = PatternFill("solid", fgColor="FFF2CC")
+AUTO_FILL = PatternFill("solid", fgColor="E2EFDA")     # a hand column filled in from the data log / all-sky
+RUN_FILL = PatternFill("solid", fgColor="DDEBF7")      # a 5-min slot a raw file was recorded in
 TEST_FILL = PatternFill("solid", fgColor="F2F2F2")
 BLOCK_FILLS = ["C6EFCE", "DDEBF7", "FCE4D6", "E4DFEC", "FFF2CC"]   # one tint per setting block
 MIN_SHOTS = 1500.0
@@ -58,10 +60,15 @@ META_SHEET = "_auto"   # hidden: what the generator wrote, to tell it apart from
 TH_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
 
 
-def read_folder(folder: Path) -> pd.DataFrame:
+def read_folder(folder: Path, env="auto") -> pd.DataFrame:
     """Header facts of every readable raw file, sorted by acquisition end. The files are
     chosen like Raw QC chooses them (Licel-named first), so the acquisition program's
-    temp.dat — a copy of a file already in the folder — is not logged twice."""
+    temp.dat — a copy of a file already in the folder — is not logged twice.
+
+    *env* is the laser-env-weather folder ("auto": found beside the raw folder's parents,
+    see env_log.locate; None: not read). Its laser data log and all-sky status are matched
+    to every file (env_* / sky_* columns), and the laser's QS delay is a setting like the
+    recorder's: a change of QS starts a new setting block."""
     rows: List[Dict] = []
     for f in ne.glob_lidar_files(Path(folder), "*"):
         try:
@@ -94,9 +101,15 @@ def read_folder(folder: Path) -> pd.DataFrame:
     if D.empty:
         return D
     D = D.sort_values("end").reset_index(drop=True)
+    if env is not None:
+        import env_log
+        D = env_log.match(D, env_log.locate(folder) if env == "auto" else env_log.locate(explicit=env))
     D["test"] = D["shots"] < MIN_SHOTS
-    # a setting block = a run of files sharing the recorder configuration
+    # a setting block = a run of files sharing the recorder configuration (and the laser's QS
+    # delay when the data log has it; files the log misses take their neighbour's QS)
     key = D[["hv_par", "hv_perp", "bin_m", "total_bins", "disc_mv", "range_mv"]].astype(str).agg("|".join, axis=1)
+    if "env_qs" in D and D["env_qs"].notna().any():
+        key = key + "|qs" + D["env_qs"].ffill().bfill().astype(str)
     D["block"] = (key != key.shift()).cumsum()
     # a block is only a real change of setting if some file in it is a measurement
     return D
@@ -106,6 +119,7 @@ def merge_qc(H: pd.DataFrame, Q: pd.DataFrame) -> pd.DataFrame:
     """The header table of every file with its Raw QC measurements and verdicts."""
     D = H.merge(Q[[c for c in Q.columns if c == "file" or c not in H.columns]], on="file", how="left")
     D["night"] = D["night"].eq(True)
+    D.attrs.update(H.attrs)                 # which laser-env-weather folder was read
     return D
 
 
@@ -178,6 +192,14 @@ def conditions_text(date, name: str = "", plan: Optional[Dict] = None) -> str:
     return " · ".join(parts)
 
 
+def _block_qs(D: pd.DataFrame, blk: int) -> Optional[float]:
+    """The QS delay (µs) the laser log gives for a setting block, or None."""
+    if "env_qs" not in D:
+        return None
+    q = pd.to_numeric(D.loc[D["block"] == blk, "env_qs"], errors="coerce").dropna()
+    return float(q.mode().iloc[0]) if len(q) else None
+
+
 def auto_block_notes(D: pd.DataFrame, B: pd.DataFrame,
                      presets: Optional[Dict[str, Optional[tuple]]] = None) -> Dict[int, str]:
     """Each setting block in words: its settings, the DCT-04 case it matches (presets:
@@ -191,6 +213,9 @@ def auto_block_notes(D: pd.DataFrame, B: pd.DataFrame,
         hv = _hv_text(b["hv"], b["hv_perp"])
         parts = [f"{b['bin_m']:g} m · {int(b['total_bins'])} bin ({b['altitude_km']:.0f} km) · "
                  + (f"{b['shots']} shot" if len(real) else "ไฟล์ทดสอบเท่านั้น") + f" · HV {hv}"]
+        qs = _block_qs(D, blk)
+        if qs is not None:
+            parts[0] += f" · QS {qs:g} µs"
         if len(real):
             shots = float(real["shots"].round(-2).mode().iloc[0])
             hits = [" · ".join(name.split(" · ")[:2]) + ("" if pl[2] == b["hv"] else " (HV ต่างจากแผน)")
@@ -213,6 +238,9 @@ def auto_block_notes(D: pd.DataFrame, B: pd.DataFrame,
                 ch.append(f"disc {prev['disc_mv']:g} → {b['disc_mv']:g} mV")
             if abs(float(b["range_mv"]) - float(prev["range_mv"])) > 0.5:
                 ch.append(f"range {prev['range_mv']:.0f} → {b['range_mv']:.0f} mV")
+            q0 = _block_qs(D, int(prev["block"]))
+            if q0 is not None and qs is not None and q0 != qs:
+                ch.append(f"QS {q0:g} → {qs:g} µs")
             parts.append(f"เปลี่ยนจากชุด {int(prev['block'])}: " + (", ".join(ch) if ch else "ค่าตั้งเดิม"))
         notes[blk] = " · ".join(parts)
         prev = b
@@ -389,7 +417,7 @@ def read_manual(path: Path) -> Dict:
         auto = meta.get(("conditions", "B2"))
         if _norm(cond) and (auto is None or _norm(cond) != auto):
             out["conditions"] = str(cond)
-        labels = {_norm(lab): key for lab, key, *_ in COLS + QC_COLS}
+        labels = {_norm(lab): key for lab, key, *_ in COLS + ENV_COLS + WX_COLS + QC_COLS}
         r = 1
         while r <= ws.max_row:
             a, b = ws.cell(row=r, column=1).value, ws.cell(row=r, column=2).value
@@ -409,12 +437,15 @@ def read_manual(path: Path) -> Dict:
                 r += 1
                 while fcol and r <= ws.max_row and ws.cell(row=r, column=fcol).value not in (None, ""):
                     kept = {}
+                    fname = str(ws.cell(row=r, column=fcol).value)
                     for j, k in keys.items():
                         v = ws.cell(row=r, column=j).value
                         if k in MANUAL | {"hv_par"} and v not in (None, ""):
+                            if k in MANUAL and _norm(v) == meta.get(("auto", f"{fname}|{k}")):
+                                continue                    # filled in from the data log, not typed
                             kept[k] = v
                     if kept:
-                        out["files"][str(ws.cell(row=r, column=fcol).value)] = kept
+                        out["files"][fname] = kept
                     r += 1
                 break
             r += 1
@@ -430,6 +461,105 @@ def read_manual(path: Path) -> Dict:
             if on and t:
                 out["notes"].append(re.sub(r"^\d+\.\s*", "", str(v).strip()))
     return out
+
+
+def auto_manual(row) -> Dict[str, object]:
+    """What the laser data log, the weather station and the all-sky status say for a file's
+    hand columns: QS (µs), roof, humidity (%: the station's, else the outside sensor's),
+    weather (rain during the file from the station, the sky status). The operator's own
+    entry always wins."""
+    import env_log
+    out: Dict[str, object] = {}
+    if pd.notna(row.get("env_time")):
+        qs = pd.to_numeric(row.get("env_qs"), errors="coerce")
+        if pd.notna(qs):
+            out["_qs"] = int(qs) if float(qs).is_integer() else float(qs)
+        roof = str(row.get("env_roof") or "").upper()
+        if roof in env_log.ROOF_TEXT:
+            out["_roof"] = env_log.ROOF_TEXT[roof]
+        rh = pd.to_numeric(row.get("env_wx_rh"), errors="coerce")
+        if pd.isna(rh):
+            rh = pd.to_numeric(row.get("env_out_rh"), errors="coerce")
+        if pd.notna(rh):
+            out["_humid"] = int(round(float(rh)))
+    weather = []
+    rain = pd.to_numeric(row.get("env_wx_rain"), errors="coerce")
+    if pd.notna(rain):
+        weather.append(f"ฝน {rain:.2f} mm" if rain > 0 else "ไม่มีฝน")
+    sky = row.get("sky_status")
+    if isinstance(sky, str) and sky.strip():
+        weather.append(f"{sky.strip()} (all-sky)")
+    if weather:
+        out["_weather"] = " · ".join(weather)
+    return out
+
+
+def _has_wx(D: pd.DataFrame) -> bool:
+    return "env_wx_airt" in D and pd.to_numeric(D["env_wx_airt"], errors="coerce").notna().any()
+
+
+def _has_env(D: pd.DataFrame) -> bool:
+    return "env_time" in D and D["env_time"].notna().any()
+
+
+def write_env_sheet(wb: Workbook, D: pd.DataFrame) -> None:
+    """The day's laser data log and sky status on the 5-min local grid, with the raw
+    files recorded in each slot."""
+    import env_log
+    env = D.attrs.get("env_dir")
+    T = env_log.day_table(D, Path(env)) if env else pd.DataFrame()
+    if T.empty:
+        return
+    ws = wb.create_sheet("Data log (5 นาที)")
+    ws.sheet_view.showGridLines = False
+    wx = "wx_airt" in T and T["wx_airt"].notna().any()
+    ws["A1"] = (f"Data log เครื่องเลเซอร์" + (" + สถานีอากาศ" if wx else "") + " + สถานะท้องฟ้า (all-sky) "
+                f"ทุก {env_log.GRID_MIN} นาที — {D['end'].min():%d/%m/%Y}")
+    _style(ws["A1"], bold=True, size=12, align=NOWRAP, border=False)
+    ws["A2"] = (f"ที่มา: {env} · แถวสีฟ้า = มีไฟล์ raw วัดในช่วงนั้น · แต่ละช่อง {env_log.GRID_MIN} นาทีสรุปจากทุกแถว "
+                "log ในช่องนั้น (ค่าเฉลี่ย · ลมกระโชก = สูงสุด · ฝน = รวม · ยิง/หลังคาเปิด = มีแถวใดแถวหนึ่ง)")
+    _style(ws["A2"], size=8, align=NOWRAP, border=False)
+    spec = [("เวลา", "slot", 13, "dd/mm hh:mm"), ("เลเซอร์", "fire", 8, None), ("QS (µs)", "qs", 8, "0"),
+            ("หลังคา", "roof", 8, None), ("DTEMF (°C)", "dtemf", 9, "0.00"), ("LTEMF (°C)", "ltemf", 9, "0.00"),
+            ("overload", "overload", 8, None), ("อุณหภูมินอกห้อง (°C)", "out_t", 10, "0.0"),
+            ("ความชื้นนอกห้อง (%)", "out_rh", 10, "0.0")]
+    if wx:
+        spec += [("อากาศ (°C)\nสถานี", "wx_airt", 9, "0.0"), ("ความชื้น (%)\nสถานี", "wx_rh", 9, "0"),
+                 ("ความกดอากาศ\n(hPa)", "wx_bp", 10, "0.0"), ("ลม (m/s)", "wx_ws", 8, "0.0"),
+                 ("ลมกระโชก\n(m/s)", "wx_gust", 9, "0.0"), ("ทิศลม (°)", "wx_wd", 8, "0"),
+                 ("ฝน (mm)", "wx_rain", 8, "0.00"), ("แสงอาทิตย์\n(W/m²)", "wx_slr", 10, "0"),
+                 ("ฟ้าผ่า\n(ครั้ง)", "wx_strikes", 8, "0")]
+    spec += [("ท้องฟ้า (all-sky)", "sky", 12, None), ("ไฟล์ raw", "files", 40, None)]
+    r = 4
+    for j, (lab, key, w, _) in enumerate(spec, start=1):
+        _style(ws.cell(row=r, column=j, value=lab), bold=True, fill=HEAD_FILL, color="FFFFFF")
+        ws.column_dimensions[get_column_letter(j)].width = w
+    ws.row_dimensions[r].height = 30
+    for i, row in T.iterrows():
+        run = bool(row.get("files"))
+        logged = "fire" in T and pd.notna(row.get("fire"))
+        for j, (lab, key, w, fmt) in enumerate(spec, start=1):
+            v = row.get(key)
+            if key == "slot":
+                v = v.to_pydatetime()
+            elif key == "fire":
+                v = env_log.FIRE_TEXT.get(int(v)) if pd.notna(v) else None
+            elif key == "roof":
+                v = env_log.ROOF_TEXT.get(str(v).upper(), v) if isinstance(v, str) and v else None
+            elif key == "overload":
+                v = ("ใช่" if bool(v) else "-") if logged else None
+            elif key == "files":
+                v = v or None
+            elif isinstance(v, float) and not np.isfinite(v):
+                v = None
+            elif isinstance(v, (np.integer, np.floating)):
+                v = v.item()
+            _style(ws.cell(row=r + 1 + i, column=j, value=v),
+                   fill=RUN_FILL if run else None, fmt=fmt, align=LEFT if key == "files" else CENTER,
+                   bold=(key == "sky" and str(v).lower() == "cloudy"))
+    ws.freeze_panes = ws.cell(row=r + 1, column=2)
+    ws.auto_filter.ref = f"A{r}:{get_column_letter(len(spec))}{r + len(T)}"
+    _print_setup(ws, title_rows=f"{r}:{r}")
 
 
 # ---- Sheets ----------------------------------------------------------------------------
@@ -493,6 +623,11 @@ COLS = [
     ("หมายเหตุ", "_note", 34, None),
 ]
 MANUAL = {"_qs", "_energy", "_nd", "_roof", "_weather", "_humid", "_person", "_note"}
+# from the laser-control PC's data log (env_log), shown when the day has one
+WX_COLS = [("อากาศ (°C)\nสถานี", "env_wx_airt", 8, "0.0"), ("ลม (m/s)\nสถานี", "env_wx_ws", 8, "0.0"),
+           ("ฝน (mm)\nระหว่างวัด", "env_wx_rain", 9, "0.00")]
+ENV_COLS = [("เลเซอร์\n(data log)", "_fire", 9, None), ("DTEMF (°C)", "env_dtemf", 8, "0.0"),
+            ("LTEMF (°C)", "env_ltemf", 8, "0.0"), ("อุณหภูมินอก (°C)", "env_out_t", 10, "0.0")]
 QC_COLS = [("∥ peak (mV)", "par_peak_mv", 10, "0"), ("⊥ peak (mV)", "perp_peak_mv", 10, "0"),
            ("∥ PMT (µA)", "par_pmt_uA", 10, "0"), ("⊥ PMT (µA)", "perp_pmt_uA", 10, "0"),
            ("∥ bg (MHz)", "par_bg_photon_mhz", 10, "0.00"), ("⊥ bg (MHz)", "perp_bg_photon_mhz", 10, "0.00"),
@@ -514,9 +649,11 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
     file_notes = file_notes or {}
     kept = (manual or {}).get("files", {})
     reasons = file_reasons(D) if qc else {}
+    meta = dict(meta or {})
     wb = Workbook(); ws = wb.active; ws.title = "Log"
     ws.sheet_view.showGridLines = False
-    cols = COLS + (QC_COLS if qc else [])
+    cols = (COLS + (ENV_COLS if _has_env(D) else []) + (WX_COLS if _has_wx(D) else [])
+            + (QC_COLS if qc else []))
     n_col = len(cols)
 
     def hdr(r, c, text, span=1, bold=True, fill=None):
@@ -576,9 +713,10 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
     for i, row in D.iterrows():
         rr = first + i
         mine = kept.get(str(row["file"]), {})
+        autos = auto_manual(row)
         blk_fill = PatternFill("solid", fgColor=BLOCK_FILLS[(int(row["block"]) - 1) % len(BLOCK_FILLS)])
         for j, (label, key, w, fmt) in enumerate(cols, start=1):
-            hand = False
+            hand = from_log = False
             if key == "_window":
                 v = (f"{row['start']:%H:%M:%S} – {row['stop']:%H:%M:%S}"
                      if pd.notna(row["start"]) and pd.notna(row["stop"]) else "")
@@ -602,8 +740,15 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
                     v = {"USABLE": "ใช้ได้", "LIMITED": "ใช้ได้มีข้อจำกัด", "UNUSABLE": "ใช้ไม่ได้"}.get(v, v)
                 else:
                     v = None
+            elif key == "_fire":
+                import env_log
+                f = row.get("env_fire")
+                v = env_log.FIRE_TEXT.get(int(f)) if pd.notna(f) else None
             elif key in MANUAL:
                 v = mine.get(key)
+                if v is None and key in autos:
+                    v, from_log = autos[key], True
+                    meta[("auto", f"{row['file']}|{key}")] = _norm(v)
             else:
                 v = row.get(key)
                 if isinstance(v, (float, np.floating)) and not np.isfinite(v):
@@ -613,6 +758,7 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
                 elif isinstance(v, pd.Timestamp):
                     v = v.to_pydatetime()
             fill = (blk_fill if key == "block" else
+                    AUTO_FILL if from_log else
                     INPUT_FILL if key in MANUAL or hand else
                     TEST_FILL if row["test"] else None)
             _style(ws.cell(row=rr, column=j, value=v), fill=fill, fmt=fmt,
@@ -628,7 +774,9 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
         _style(ws.cell(row=fr, column=1 + k * 6, value=txt), bold=True, align=NOWRAP, border=False)
     _style(ws.cell(row=fr + 2, column=1,
                    value="ค่าที่อ่านจาก header ของไฟล์ (สีขาว) · ช่องสีเหลือง = กรอกเอง (รันใหม่แล้วค่าที่กรอกยังอยู่) · "
-                         f"แถวสีเทา = {TEST_NOTE} · laser time = shot ÷ {LASER_HZ:g} Hz · "
+                         + ("ช่องสีเขียวอ่อน = เติมจาก data log เลเซอร์ / สถานีอากาศ / all-sky (แก้ทับได้) · ความชื้น (%) = สถานีอากาศ ถ้ามี ไม่งั้นเซนเซอร์นอกห้อง · "
+                            if _has_env(D) or "sky_status" in D else "")
+                         + f"แถวสีเทา = {TEST_NOTE} · laser time = shot ÷ {LASER_HZ:g} Hz · "
                          "Altitude = signal bin × bin range · HV ที่ปรับระหว่างวันอาจไม่เข้า header — "
                          "แก้ในช่อง HV ได้ ช่องที่แก้จะเป็นสีเหลือง"),
            size=8, align=NOWRAP, border=False)
@@ -636,6 +784,7 @@ def write_sheet(D: pd.DataFrame, out: Path, *, case: str = "", folder: str = "",
 
     if qc:
         write_summary(wb, D, B, block_notes, findings or [], case=case, notes=notes)
+    write_env_sheet(wb, D)
     if meta:
         ms = wb.create_sheet(META_SHEET)
         for (kind, key), val in meta.items():
@@ -741,8 +890,9 @@ def write_report(folder, out, Q: pd.DataFrame, *, conditions: str = "", conditio
         bak = out.parent / "_backup" / out.name
         bak.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(out, bak)
+    import env_log
     write_sheet(D, out, case=case, folder=str(folder), qc=True, block_notes=final, file_notes=file_notes,
-                findings=auto_findings(D, summary=summary, score=score), notes=kept_notes,
+                findings=auto_findings(D, summary=summary, score=score) + env_log.findings(D), notes=kept_notes,
                 manual=manual, meta=meta)
     return out
 

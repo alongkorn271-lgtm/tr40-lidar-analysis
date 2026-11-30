@@ -50,9 +50,22 @@ NO_SIGNAL_PEAK_MV = 1.0
 TIMEOUT_S = {"head": 1800, "chain": 3600, "pics": 5400}
 PIC_SIZE = (9.71, 6.0, 600)  # Golden ratio, 600 dpi: the size the operator saves the archive at
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+# --progress (the auto-run window): machine-readable lines beside the log, see emit()
+PROGRESS = False
+
+
+def emit(kind: str, *parts) -> None:
+    """@@P <pct> <text> · @@T <days> · @@D <day> <status> — read by auto_run_gui.py."""
+    if PROGRESS:
+        print("@@" + kind + " " + " ".join(str(p) for p in parts), flush=True)
+
+
 # Day folders sit at <root>/<day> or, with "month_folders": "month-name", at <root>/<Month-YYYY>/<day>.
 # Set once per process (main from the config, a worker from --layout).
 LAYOUT: Optional[str] = None
+# Afterpulse A(R) files for Step 3 ("afterpulse": {"par": csv, "perp": csv} in the config; empty = off).
+# Set once per process (main from the config, a worker from --afterpulse).
+AFTERPULSE: Dict[str, str] = {}
 
 
 def dpath(root: Path, day: str) -> Path:
@@ -233,6 +246,14 @@ def worker(mode: str, root: Path, day: str, *, block: Optional[str], suffix: str
         p._on_channel_mode_change()
         p.out_path.set(str(OUT / f"NRB-{day}{suffix}.xlsx"))
         p.auto_detect_bins()                    # the "Auto detect" button
+        # afterpulse A(R) per channel, as typed into the page's "Afterpulse ∥/⊥" fields
+        for key, var in (("par", p.afterpulse_co_file), ("perp", p.afterpulse_cross_file)):
+            f = (AFTERPULSE or {}).get(key) or ""
+            if f and Path(f).is_file():
+                var.set(f)
+                print(f"   afterpulse {key}: {Path(f).name}", flush=True)
+            elif f:
+                print(f"   [WARN] afterpulse {key}: {f} not found — this channel runs without it", flush=True)
         return p.run
 
     def setup_alt(p):
@@ -338,7 +359,7 @@ def run_worker(mode: str, root: Path, day: str, logdir: Path, *, block: str = ""
     # "=" form: a suffix such as "-block1" would otherwise be read as an option
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", mode, f"--root={root}", f"--day={day}",
            f"--suffix={suffix}", f"--block={block}", f"--plan={json.dumps(plan or {})}", f"--case={case}",
-           f"--layout={LAYOUT or ''}"]
+           f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}"]
     log = logdir / f"{day}{suffix}_{mode}.log"
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     t0 = time.time()
@@ -429,7 +450,9 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
     L = [f"# สรุปการประมวลผลอัตโนมัติ {day}", "",
          f"- รันเมื่อ {rec['time']} · สถานะ **{rec['status']}**",
          f"- ไฟล์ raw {rec['n_raw']} · ไฟล์ MPL {rec['n_mpl']} · ชุดค่าตั้ง {len(rec['blocks']) or '-'}",
-         f"- คะแนน Raw QC {m.get('rawqc') or '—'} (รายละเอียดใน DCT-04-Log-{day}.xlsx)", ""]
+         f"- คะแนน Raw QC {m.get('rawqc') or '—'} (รายละเอียดใน DCT-04-Log-{day}.xlsx)",
+         "- ลบ afterpulse A(R): " + (" · ".join(f"{'∥' if k == 'par' else '⊥'} {Path(f).name}"
+                                              for k, f in sorted(AFTERPULSE.items())) if AFTERPULSE else "ปิด"), ""]
     if rec.get("warnings"):
         L += ["## ⚠ ต้องดู", *[f"- {w}" for w in rec["warnings"]], ""]
     for blk in rec["blocks"]:
@@ -479,7 +502,9 @@ def append_runs(rec: Dict) -> None:
 
 
 # ---- one day ---------------------------------------------------------------------------------
-def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, say) -> Dict:
+def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, say, tick=None) -> Dict:
+    """One day through every step. *tick(fraction 0..1, text)* hears where it is."""
+    tick = tick or (lambda *_: None)
     dayd = dpath(root, day)
     raw, mpl = dayd / "raw", dayd / "mpl"
     n_raw, n_mpl = len(_licel(raw)), len(_mpl(mpl))
@@ -487,23 +512,30 @@ def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, sa
     say(f"[{day}] raw {n_raw} · MPL {n_mpl} · blocks: "
         + (", ".join(b["tag"] or f"whole day ({len(b['files'])} files)" for b in blocks) or "none"))
     failed: List[str] = []
+    w_head = 0.3 if blocks else 1.0
+    per = (1.0 - w_head) / max(1, len(blocks))
+    tick(0.0, f"{day}: Step 1 Mini-MPL + Raw QC")
     head = run_worker("head", root, day, logdir, plan=plan, case=case)
     failed += [f"head: {x}" for x in head.get("failed", [])]
     rec_blocks, warnings_ = [], []
-    for blk in blocks:
+    for k, blk in enumerate(blocks):
         sfx = f"-block{blk['n']}" if blk["tag"] else ""
+        part = f" (block {k + 1}/{len(blocks)})" if len(blocks) > 1 else ""
+        tick(w_head + per * k, f"{day}: Depol → ALT → Fernald → Validation{part}")
         peak = laser_return_mv(raw, blk["files"])
         if not peak >= NO_SIGNAL_PEAK_MV:
             msg = (f"{blk['tag'] or 'ทั้งวัน'}: ไม่มีสัญญาณเลเซอร์ — ยอด analog ช่อง P (median) {peak:.2f} mV "
                    f"ปกติหลายสิบถึงหลายร้อย mV · ข้ามขั้น 3–7")
-            warnings_.append(msg)
-            say(f"   [WARN] {msg}")
+            warnings_.append(msg)                     # the day's Thai summary keeps the Thai text
+            say(f"   [WARN] {blk['tag'] or 'whole day'}: no laser return — parallel analog peak "
+                f"(median) {peak:.2f} mV, normally tens to hundreds · Steps 3–7 skipped")
             rec_blocks.append({"n": blk["n"], "tag": blk["tag"], "suffix": sfx, "steps": [], "no_signal": peak})
             continue
         folder = block_folder(raw, blk, day)
         res = run_worker("chain", root, day, logdir, block=str(folder), suffix=sfx)
         failed += [f"{blk['tag'] or 'day'}: {x}" for x in res.get("failed", [])]
         if pics and (dayd / "out" / f"NRB-{day}{sfx}.xlsx").exists():
+            tick(w_head + per * (k + 0.5), f"{day}: saving pictures{part}")
             pr = run_worker("pics", root, day, logdir, suffix=sfx)
             failed += [f"{blk['tag'] or 'day'} pictures: {x}" for x in pr.get("failed", [])]
         rec_blocks.append({"n": blk["n"], "tag": blk["tag"], "suffix": sfx, "steps": res.get("steps", [])})
@@ -518,6 +550,7 @@ def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, sa
         say(f"   [WARN] could not read the day's numbers: {e}")
     write_summary(dayd, day, rec)
     append_runs(rec)
+    tick(1.0, f"{day}: {rec['status']}")
     say(f"[{day}] {rec['status']}" + (f": {'; '.join(failed)}" if failed else ""))
     return rec
 
@@ -570,11 +603,26 @@ def publish_index(dest: Path) -> None:
 
 
 # ---- raw files dropped into a month folder ------------------------------------------------------
+def _already_there(f: Path, dst: Path, say) -> bool:
+    """True when *dst* exists: the same file (same size and time, or same bytes) is simply there
+    already; a different file under that name is reported and left alone."""
+    import day_folder
+    if not dst.exists():
+        return False
+    a, b = f.stat(), dst.stat()
+    same = a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) < 2
+    if not same and not day_folder._same_bytes(f, dst):
+        say(f"   [WARN] {f.name}: {dst.parent} already holds a different file of that name — left as it is")
+    return True
+
+
 def intake(root: Path, *, dry_run: bool, say) -> Dict[str, int]:
-    """Licel files put straight into a month folder (<root>/September-2026/a2690810.300151) are moved
-    into their day's raw/ folder (<root>/<Month-YYYY>/<day>/raw/), as Step 1's day-folder card
-    sorts a folder. A file already in place with the same bytes stays where it was dropped; one with
-    different bytes is reported and left alone. Moves are logged in <state>/_manifest-organize.csv."""
+    """Licel files put straight into a month folder (<root>/September-2026/a2690810.300151) are
+    COPIED into their day's raw/ folder (<root>/<Month-YYYY>/<day>/raw/), as Step 1's day-folder
+    card sorts a folder. The instrument's raw files are never moved or deleted: the dropped file
+    stays where it is (since 2026-11-17; before that it was moved). A file already in place is
+    skipped; one with different bytes is reported and left alone. Logged in
+    <state>/_manifest-organize.csv."""
     import auto_fetch
     import day_folder
     import nrb_engine as ne
@@ -589,20 +637,64 @@ def intake(root: Path, *, dry_run: bool, say) -> Dict[str, int]:
                 continue
             day = f"{ts:%Y-%m-%d}"
             dst = dpath(root, day) / "raw" / f.name
-            if dst.exists():
-                if not day_folder._same_bytes(f, dst):
-                    say(f"   [WARN] {f.name}: {dst.parent} already holds a different file of that name — left as it is")
+            if _already_there(f, dst, say):
                 continue
             counts[day] = counts.get(day, 0) + 1
             if dry_run:
                 continue
             day_folder.ensure_day(dst.parent.parent.parent, day)
-            shutil.move(str(f), str(dst))
-            rows.append(["move", str(f), str(dst), f"{datetime.now():%Y-%m-%d %H:%M:%S}"])
+            shutil.copy2(f, dst)
+            rows.append(["copy", str(f), str(dst), f"{datetime.now():%Y-%m-%d %H:%M:%S}"])
     if rows:
         auto_fetch.append_manifest(STATE, rows)
     for d, n in sorted(counts.items()):
-        say(f"   sorted into {d}/raw: {n} file(s)" + (" (dry run)" if dry_run else ""))
+        say(f"   copied into {d}/raw: {n} file(s)" + (" (dry run)" if dry_run else ""))
+    return counts
+
+
+# ---- the raw-data inbox (where the instrument's files are put) ------------------------------------
+def inbox_dir(cfg: Dict) -> Optional[Path]:
+    """The folder the TR40's raw files are put into (since 2026-11-17 "<root>/Raw data"):
+    "raw_inbox" in the config, else <root>/Raw data when it exists."""
+    p = cfg.get("raw_inbox")
+    if p:
+        return Path(p)
+    d = Path(cfg["root"]) / "Raw data"
+    return d if d.is_dir() else None
+
+
+def intake_inbox(root: Path, inbox: Path, *, dry_run: bool, say) -> Dict[str, int]:
+    """Every Licel file in *inbox* (any sub-folder) is COPIED to its day's raw/ folder; the inbox
+    stays the untouched archive of the instrument's files (nothing there is ever moved or deleted).
+    A file already in place (same size and time, or same bytes) is skipped; one with different
+    bytes under the same name is reported and left alone. Logged in <state>/_manifest-organize.csv."""
+    import auto_fetch
+    import day_folder
+    import nrb_engine as ne
+    if not LAYOUT or not inbox.is_dir():
+        return {}
+    counts: Dict[str, int] = {}
+    rows = []
+    for dirpath, _dirs, names in os.walk(inbox):
+        for name in sorted(names):
+            ts = ne.parse_licel_raw_timestamp(name)
+            if ts is None:
+                continue
+            f = Path(dirpath) / name
+            day = f"{ts:%Y-%m-%d}"
+            dst = dpath(root, day) / "raw" / name
+            if _already_there(f, dst, say):
+                continue
+            counts[day] = counts.get(day, 0) + 1
+            if dry_run:
+                continue
+            day_folder.ensure_day(dst.parent.parent.parent, day)
+            shutil.copy2(f, dst)
+            rows.append(["copy-inbox", str(f), str(dst), f"{datetime.now():%Y-%m-%d %H:%M:%S}"])
+    if rows:
+        auto_fetch.append_manifest(STATE, rows)
+    for d, n in sorted(counts.items()):
+        say(f"   {inbox.name} -> {d}/raw: {n} file(s)" + (" (dry run)" if dry_run else ""))
     return counts
 
 
@@ -612,7 +704,7 @@ def candidate_days(root: Path, first: date, last: date) -> List[str]:
     d = first
     while d <= last:
         dd = dpath(root, f"{d:%Y-%m-%d}")
-        if _licel(dd / "raw") or _mpl(dd / "mpl"):
+        if _licel(dd / "raw"):              # Mini-MPL alone is only a comparison: nothing to run
             out.append(f"{d:%Y-%m-%d}")
         d += timedelta(days=1)
     return out
@@ -632,22 +724,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--no-publish", action="store_true", help="do not copy results to publish_dir")
     ap.add_argument("--publish-only", action="store_true", help="no fetch, no processing: only publish")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--progress", action="store_true", help="also print @@ progress lines (the auto-run window)")
     # worker mode (internal)
     ap.add_argument("--worker", choices=("head", "chain", "pics"))
     ap.add_argument("--root"); ap.add_argument("--block", default=""); ap.add_argument("--suffix", default="")
     ap.add_argument("--plan", default="{}"); ap.add_argument("--case", default="auto")
     ap.add_argument("--layout", default="")
+    ap.add_argument("--afterpulse", default="{}")
     a = ap.parse_args(argv)
-    global LAYOUT
+    global LAYOUT, AFTERPULSE
 
     if a.worker:
         LAYOUT = a.layout or None
+        AFTERPULSE = json.loads(a.afterpulse or "{}")
         return worker(a.worker, Path(a.root), a.day[0] if isinstance(a.day, list) else a.day,
                       block=a.block, suffix=a.suffix, plan=json.loads(a.plan), case=a.case)
 
+    global PROGRESS
+    PROGRESS = a.progress
     import auto_fetch
     cfg = auto_fetch.load_config(a.config)
     LAYOUT = cfg.get("month_folders") or None
+    AFTERPULSE = {k: str(v) for k, v in (cfg.get("afterpulse") or {}).items() if k in ("par", "perp") and v}
     root = Path(cfg["root"])
     today = date.today()
     if a.day:
@@ -669,12 +767,38 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     with Lock(STATE):
         say(f"auto run {stamp}: local days {first} .. {last} · root {root}")
+        if AFTERPULSE:
+            for k, f in AFTERPULSE.items():
+                say(f"   afterpulse A(R) {k}: {Path(f).name}" + ("" if Path(f).is_file() else " — NOT FOUND, that channel runs without it"))
+        else:
+            say("   afterpulse A(R): off (no \"afterpulse\" files in the config)")
+        emit("P", 0, "Starting — copying raw files dropped into month folders")
         intake(root, dry_run=a.dry_run, say=say)
-        if not (a.no_fetch or a.publish_only):
+        inbox = inbox_dir(cfg)
+        if inbox is not None:
+            emit("P", 1, f"Copying new raw files from {inbox.name}")
+            if not inbox.is_dir():
+                say(f"[WARN] raw inbox {inbox} not found")
+            else:
+                if str(cfg.get("raw_inbox_mode", "copy")).lower() == "move":
+                    say("   note: raw_inbox_mode \"move\" is no longer used — raw files are always copied")
+                intake_inbox(root, inbox, dry_run=a.dry_run, say=say)
+        fetching = not (a.no_fetch or a.publish_only)
+        lo = 30.0 if fetching else 2.0                   # % where the processing starts
+        if fetching:
             # --day: fetch those days only, not every day between the first and the last
             spans = [(d, d) for d in days_req] if a.day else [(first, last)]
-            for f0, f1 in spans:
-                counts = auto_fetch.fetch(cfg, first=f0, last=f1, dry_run=a.dry_run, log=say)
+            for i, (f0, f1) in enumerate(spans):
+                s0, s1 = 2 + 28 * i / len(spans), 2 + 28 * (i + 1) / len(spans)
+
+                def fprog(source, done, total, s0=s0, s1=s1):
+                    a0, a1 = (s0, s0 + (s1 - s0) * 0.15) if source == "tr40" else (s0 + (s1 - s0) * 0.15, s1)
+                    name = "TR40" if source == "tr40" else "Mini-MPL"
+                    if not total:
+                        emit("P", f"{a0:.1f}", f"Listing {name} files in the cloud")
+                    else:
+                        emit("P", f"{a0 + (a1 - a0) * done / total:.1f}", f"Downloading {name} {done}/{total}")
+                counts = auto_fetch.fetch(cfg, first=f0, last=f1, dry_run=a.dry_run, log=say, progress=fprog)
                 for d, c in counts.items():
                     say(f"   fetched {d}: raw +{c['raw']} · mpl +{c['mpl']}")
         state_p = STATE / "state.json"
@@ -692,22 +816,32 @@ def main(argv: Optional[List[str]] = None) -> int:
                 todo.append((d, sig))
         say(f"days with data: {len(days)} · to process: {len(todo)}"
             + (f" ({', '.join(d for d, _ in todo)})" if todo else ""))
+        emit("T", ",".join(d for d, _ in todo) or "-")
+        emit("P", f"{lo:.1f}", f"{len(todo)} day(s) to process" if todo else "Nothing to process")
         if a.dry_run:
             for d, _ in todo:
                 blocks, plan = plan_blocks(dpath(root, d) / "raw")
                 say(f"   {d}: " + (", ".join(b["tag"] or f"whole day ({len(b['files'])} files)" for b in blocks)
                                    or "MPL only") + (f" · plan {plan}" if plan else ""))
+            emit("P", 100, "Preview done (nothing downloaded or processed)")
             return 0
         pics = (a.pics or bool(cfg.get("pics"))) and not a.no_pics
-        for d, sig in todo:
+        for i, (d, sig) in enumerate(todo):
+            d0, d1 = lo + (99 - lo) * i / len(todo), lo + (99 - lo) * (i + 1) / len(todo)
+            emit("D", d, "running")
+
+            def tick(frac, text, d0=d0, d1=d1, i=i):
+                emit("P", f"{d0 + (d1 - d0) * frac:.1f}", f"Day {i + 1}/{len(todo)} · {text}")
             try:
-                rec = process_day(root, d, logdir, case=cfg.get("case_label", "auto"), pics=pics, say=say)
+                rec = process_day(root, d, logdir, case=cfg.get("case_label", "auto"), pics=pics, say=say,
+                                  tick=tick)
                 state[d] = {"signature": sig, "status": rec["status"], "time": rec["time"],
                             "failed": rec["failed"]}
             except Exception as e:
                 say(f"[{d}] crashed: {e}")
                 traceback.print_exc(file=runlog)
                 state[d] = {"signature": sig, "status": "crashed", "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}"}
+            emit("D", d, state[d]["status"])
             _write_json(state_p, state)
         # every day in the window, not only the ones run now: a day processed before publishing
         # was switched on, or whose copy failed last time, catches up here
@@ -733,6 +867,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             except OSError as e:
                 say(f"[WARN] could not write the index: {e}")
         say("auto run finished")
+        emit("P", 100, "Done")
     runlog.close()
     return 0
 

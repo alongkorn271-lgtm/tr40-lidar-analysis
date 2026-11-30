@@ -8,7 +8,9 @@ the folder of its own local date, and the early-morning tail waits in the next d
 folder. Licel raw names (aYYMDDhh.mmssxx) are already local time.
 
 Nothing is ever overwritten. A file already in place with the same bytes is skipped;
-one with different bytes is reported and left alone. Every copy or move is appended
+one with different bytes is reported and left alone. The instrument's Licel raw files are
+always copied, never moved ("move" applies to the Mini-MPL files only), so the original
+raw files stay where they were put. Every copy or move is appended
 to <root>/_manifest-organize.csv (action, from, to, time; paths relative to the root
 when they are inside it).
 """
@@ -195,6 +197,7 @@ def apply(placements: Iterable[Placement], root, *, mode: str = "copy",
           log: Optional[Callable[[str], None]] = None, manifest_dir=None) -> Dict[str, Dict[str, int]]:
     """Copy (or move) the new files into place and log them in the manifest (in *root*, or in
     *manifest_dir* when the root is a shared results folder that should hold results only).
+    Licel raw files (placed in a raw/ folder) are always copied, whatever *mode* says.
 
     Returns counts per day: {day: {"new": n, "same": n, "dup": n, "conflict": n}} — "same"
     counts every file already in place, "dup" those of them that also stay in the source."""
@@ -216,12 +219,13 @@ def apply(placements: Iterable[Placement], root, *, mode: str = "copy",
         if pl.dst.exists():          # appeared since the plan was made
             c["conflict"] += 1
             continue
-        if mode == "move":
+        act = "copy" if pl.dst.parent.name == "raw" else mode    # raw files: never moved
+        if act == "move":
             shutil.move(str(pl.src), str(pl.dst))
         else:
             shutil.copy2(pl.src, pl.dst)
         c["new"] += 1
-        rows.append([mode, _rel(pl.src, root), _rel(pl.dst, root), f"{datetime.now():%Y-%m-%d %H:%M:%S}"])
+        rows.append([act, _rel(pl.src, root), _rel(pl.dst, root), f"{datetime.now():%Y-%m-%d %H:%M:%S}"])
     if rows:
         man = Path(manifest_dir or root) / MANIFEST
         try:

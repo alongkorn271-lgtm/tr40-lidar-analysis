@@ -7,5 +7,8 @@
   "lookback_days": 14,
   "pics": true,
   "skip_days": [],
-  "publish_dir": "(optional) a second folder to copy results to; omit when root is already the shared folder"
+  "env_log_dir": "<the team's laser-env-weather folder: laser data log + all-sky status>",
+  "raw_inbox": "<folder the TR40 raw files are put into, e.g. <root>/Raw data (always copied into the day folders, never moved)>",
+  "afterpulse": {"par": "<A(R) CSV for the parallel channel, e.g. <root>/Afterpulse/.../AfterpulseA_R-par-....csv; empty = off>",
+                 "perp": "<A(R) CSV for the perpendicular channel; empty = off>"}
 }

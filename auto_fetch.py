@@ -25,6 +25,7 @@ import argparse
 import csv
 import json
 import re
+import shutil
 import sys
 import threading
 import time
@@ -33,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import requests
 
@@ -42,6 +43,7 @@ import nrb_engine as ne
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "auto_config.local.json"
+_TMP: Optional[Path] = None   # where downloads are written before they move into place (fetch sets it)
 LEDGER = "fetched.csv"
 SETTLE_MIN = 10            # a cloud file modified more recently than this may still be uploading
 GOOGLE_PAUSE_S = 0.3       # after each Drive download, per thread: a few files a second, not a burst
@@ -250,11 +252,20 @@ def gd_list(s: requests.Session, folder_id: str) -> List[Tuple[str, str, str]]:
     return items
 
 
-def list_mpl(cfg: Dict, first: date, last: date, s: requests.Session, say: Callable) -> List[Remote]:
+def list_mpl(cfg: Dict, first: date, last: date, s: requests.Session, say: Callable,
+             days: Optional[Set[str]] = None) -> List[Remote]:
+    """Mini-MPL files of local days first..last, or only of *days* (YYYY-MM-DD) when given:
+    a local day needs two UTC folders, its own and the one before (00:00-06:55 local)."""
     shift = timedelta(hours=7)        # site clock is UTC+7; the folders and names are UTC
     utc_first = (datetime.combine(first, datetime.min.time()) - shift).date()
     utc_last = last
     out: List[Remote] = []
+    need = None
+    if days is not None:
+        need = set()
+        for d in days:
+            dd = datetime.strptime(d, "%Y-%m-%d").date()
+            need |= {dd, dd - timedelta(days=1)}
     months = {f"{y:04d}{m:02d}" for y, m in _months(utc_first, utc_last)}
     for kind, fid, name in gd_list(s, cfg["mpl_folder_id"]):
         if kind != "folder" or name not in months:
@@ -263,12 +274,14 @@ def list_mpl(cfg: Dict, first: date, last: date, s: requests.Session, say: Calla
             if kind2 != "folder" or not re.fullmatch(r"\d{8}", dname):
                 continue
             dday = datetime.strptime(dname, "%Y%m%d").date()
-            if not utc_first <= dday <= utc_last:
+            if not utc_first <= dday <= utc_last or (need is not None and dday not in need):
                 continue
             files = gd_list(s, did)
             for kind3, xid, fname in files:
                 t = day_folder.mpl_local_time(Path(fname)) if kind3 == "file" else None
                 if t is None or not first <= t.date() <= last:
+                    continue
+                if days is not None and f"{t:%Y-%m-%d}" not in days:
                     continue
                 out.append(Remote("mpl", xid, fname, None, f"{t:%Y-%m-%d}", "mpl",
                                   f"https://drive.usercontent.google.com/download?id={xid}&export=download"))
@@ -288,7 +301,7 @@ def download(s: requests.Session, item: Remote, dst: Path) -> int:
         raise FetchStopped(f"{item.source} download refused (HTTP {r.status_code}) at {item.name}")
     r.raise_for_status()
     ctype = r.headers.get("Content-Type", "")
-    tmp = dst.with_name(dst.name + ".part")
+    tmp = (_TMP / (dst.name + ".part")) if _TMP is not None else dst.with_name(dst.name + ".part")
     n, head = 0, b""
     with open(tmp, "wb") as fh:
         for chunk in r.iter_content(1 << 16):
@@ -303,8 +316,24 @@ def download(s: requests.Session, item: Remote, dst: Path) -> int:
     if item.size is not None and n != item.size:
         tmp.unlink(missing_ok=True)
         raise IOError(f"{item.name}: got {n} bytes, expected {item.size}")
-    tmp.replace(dst)
+    shutil.move(str(tmp), str(dst))
     return n
+
+
+def raw_days_here(cfg: Dict, first: date, last: date) -> Set[str]:
+    """Local days first..last whose raw/ folder already holds Licel files."""
+    root = Path(cfg["root"])
+    out: Set[str] = set()
+    d = first
+    while d <= last:
+        raw = day_folder.day_path(root, f"{d:%Y-%m-%d}", cfg.get("month_folders")) / "raw"
+        try:
+            if any(f.is_file() and ne.parse_licel_raw_timestamp(f.name) for f in raw.iterdir()):
+                out.add(f"{d:%Y-%m-%d}")
+        except OSError:
+            pass
+        d += timedelta(days=1)
+    return out
 
 
 def _download_many(todo: List[Tuple[Remote, Path]], *, cookies, workers: int = PARALLEL):
@@ -337,20 +366,39 @@ def _download_many(todo: List[Tuple[Remote, Path]], *, cookies, workers: int = P
 
 
 def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", "mpl"),
-          dry_run: bool = False, log: Optional[Callable[[str], None]] = None) -> Dict[str, Dict[str, int]]:
-    """Fetch every new file of local days first..last. Returns {day: {"raw": n, "mpl": n}}."""
+          dry_run: bool = False, log: Optional[Callable[[str], None]] = None,
+          progress: Optional[Callable[[str, int, int], None]] = None) -> Dict[str, Dict[str, int]]:
+    """Fetch every new file of local days first..last. Returns {day: {"raw": n, "mpl": n}}.
+    *progress(source, done, total)* hears how the downloads go (total 0 = still listing)."""
     say = log or print
+    tell = progress or (lambda *_: None)
     root = Path(cfg["root"])
     sd = state_dir(cfg)
     ledger = read_ledger(sd)
     skip = set(cfg.get("skip_days", []))
+    global _TMP
+    _TMP = sd / "tmp"
+    _TMP.mkdir(parents=True, exist_ok=True)
     s = session()
     counts: Dict[str, Dict[str, int]] = {}
+    raw_days: Set[str] = set()
     for source, lister in (("tr40", list_tr40), ("mpl", list_mpl)):
         if source not in only:
             continue
+        tell(source, 0, 0)
         try:
-            items = lister(cfg, first, last, s, say)
+            if source == "mpl" and not cfg.get("mpl_all_days"):
+                # the Mini-MPL is only the comparison: fetch it for days the TR40 measured
+                raw_days |= raw_days_here(cfg, first, last)
+                if not raw_days:
+                    say(f"mpl: no TR40 raw file on {first}..{last} — no Mini-MPL needed")
+                    continue
+                say(f"mpl: only the days with TR40 raw: {', '.join(sorted(raw_days))}")
+                items = lister(cfg, first, last, s, say, days=raw_days)
+            else:
+                items = lister(cfg, first, last, s, say)
+                if source == "tr40":
+                    raw_days |= {it.day for it in items}
         except (FetchStopped, requests.RequestException) as e:
             say(f"[STOP] {source}: {e}")
             continue
@@ -384,6 +432,7 @@ def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", 
             dayd = day_folder.day_path(root, day, cfg.get("month_folders"))
             day_folder.ensure_day(dayd.parent, day)
         done = 0
+        tell(source, 0, len(todo))
         # Each file takes 1.5–2.5 s of server latency, so a few run side by side; the
         # ledger and manifest are written here, in this thread, as each one finishes.
         for it, dst, n, err in _download_many(todo, cookies=s.cookies):
@@ -395,6 +444,8 @@ def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", 
             append_manifest(sd, [["fetch", f"{it.source}:{it.name}", str(dst.relative_to(root)), now]])
             counts.setdefault(it.day, {"raw": 0, "mpl": 0})[it.kind] += 1
             done += 1
+            if done % 10 == 0 or done == len(todo):
+                tell(source, done, len(todo))
             if done % 200 == 0:
                 say(f"   {source}: {done}/{len(todo)}")
         say(f"{source}: fetched {done} of {len(todo)}")

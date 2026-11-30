@@ -45,12 +45,15 @@ fernald_engine.py          Fernald/Klett inversion → β_aer, α_aer, AOD
 aeronet_loader.py          AERONET AOD for constraint/validation
 raw_quality_check.py / raw_quality_sheet.py   Raw QC step + workbook
 experiment_log_sheet.py    DCT-04-Log report (Summary + per-file Log) Raw QC writes; keeps hand edits
-day_folder.py              <root>/<YYYY-MM-DD>/{raw,mpl,out} layout Step 1 builds (copy/move + manifest)
+env_log.py                 laser data log + all-sky status (laser-env-weather) matched per file → DCT-04-Log; sky logger (sky_log.bat)
+day_folder.py              <root>/<YYYY-MM-DD>/{raw,mpl,out} layout Step 1 builds (copy; Move = MPL only, raw always copied; manifest)
 auto_fetch.py              pull new TR40 raw (OneDrive share) + MPL .nc (public Drive) into the day folders
 auto_pipeline.py           unattended run: fetch, then GUI steps per changed day/setting block (auto_run.bat)
+auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOMATION) + stand-alone window
+                           (auto_run_gui.bat): pick days, run / preview, % + per-day status (--progress lines)
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes
-docs/                      analog range & HV, depol calibration, Licel stderr notes
+docs/                      analog range & HV, depol calibration, Licel stderr notes; auto_run_guide.md (Thai how-to)
 ```
 
 ## Critical gotchas (do NOT relearn the hard way — from memory)
@@ -75,13 +78,22 @@ docs/                      analog range & HV, depol calibration, Licel stderr no
   lower troposphere; default OFF (daytime NRB path defaults ON — check the file).
 - New 2-PMT `.dat` carries ∥ (cols A–D) + ⊥ (E–H) in one file → reader `channel`
   param + depol `dual_channel_file` mode.
+  `resolve_co_cross_pairs` finds no pairs in one folder of 2-PMT files. Since 2026-11-30 the Depol page
+  builds O(R) and A(R) on the first raw file's range axis instead. Before that, every 2-PMT run
+  (Auto run included) silently skipped the overlap division and the afterpulse subtraction.
 - Independent pipeline tracks get their **own GUI step**, not sub-cards (user pref).
 - **Automation**: the share links live only in `auto_config.local.json` (gitignored) — never
   put them in code or commit them. Results go straight into the team's synced OneDrive folder
   (`root`, by month: `<Month-YYYY>/<YYYY-MM-DD>/{mpl,out,pic,raw}`); the run's own records
-  (ledger, state, logs, block copies) stay in the gitignored `_auto/` (`state_dir`). Raw files
-  dropped flat into a month folder are sorted into `<day>/raw` first (`intake`); a day re-runs
-  whenever its raw/mpl file set changes, and only after it has ended (local midnight).
+  (ledger, state, logs, block copies) stay in the gitignored `_auto/` (`state_dir`). The TR40's raw
+  files are **never moved or deleted** (user, 2026-11-17): files dropped flat into a month folder
+  (`intake`) and files in the raw inbox (`<root>/Raw data`, config `raw_inbox`, `intake_inbox`) are
+  COPIED into `<day>/raw`, and Step 1's "Move" applies to Mini-MPL only; a day re-runs
+  whenever its raw/mpl file set changes, and only after it has ended (local midnight). Mini-MPL is
+  fetched only for days with TR40 raw (`mpl_all_days` to override); MPL-only days are not run.
+  Step 3 subtracts the A(R) CSVs named in config `afterpulse` (`par`/`perp`). Since 2026-11-30 these are
+  the 25–27 Nov 2026 roof-closed test files. They are ≈ 0, so every NRB term is present, but they are
+  not a real afterpulse calibration (the test flash was ~10⁵–10⁶× smaller than the near field).
   The pipeline drives the GUI pages headless (one process per step group); a page change that
   breaks `auto_pipeline.worker` breaks the run.
 

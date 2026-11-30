@@ -14,6 +14,9 @@ streamlit>=1.36
 # Desktop GUI (main_v2.py) - optional for Streamlit-only deployments
 customtkinter>=5.2
 
+# Mini-MPL .nc files (mpl_reader.py; never xarray — ~580x slower)
+netCDF4>=1.6
+
 # Unattended runs (auto_fetch.py / auto_pipeline.py)
 requests>=2.31
 
