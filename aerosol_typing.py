@@ -38,6 +38,15 @@ K_DEFAULT = 3.36            # far-field K (1.0-1.5 km); was 3.22 = the median ov
 K_NEAR_TABLE = ((180.0, 1.41), (240.0, 1.91), (300.0, 2.27), (360.0, 2.55), (420.0, 2.81), (480.0, 2.96),
                 (540.0, 3.04), (600.0, 3.15), (660.0, 3.20), (720.0, 3.26), (780.0, 3.25), (840.0, 3.33),
                 (900.0, 3.36))
+# K(z) when the perpendicular near-field tail has already been subtracted as an A(R) (file
+# 'file excel and pdf/afterpulse/NearFieldTail-perp-2026-11/', tools/alt_lab/perp_tail_AR.py): what is
+# left follows the parallel undershoot / excess. Leave-one-night-out values, scaled so 900 m = K_DEFAULT.
+K_NEAR_TABLE_TAILFREE = ((180.0, 2.33), (240.0, 3.16), (300.0, 3.52), (360.0, 3.72), (420.0, 3.75), (480.0, 3.83),
+                         (540.0, 3.72), (600.0, 3.62), (660.0, 3.47), (720.0, 3.40), (780.0, 3.34), (840.0, 3.39),
+                         (900.0, 3.36))
+# The tail file's A(R) at 200-300 m is ~350-750 MHz; a perpendicular A(R) with at least half of
+# PERP_TAIL_REF_MHZ there counts as "tail removed" (the 25-27 Nov test file is ~0).
+PERP_TAIL_REF_MHZ = 450.0
 R_REF_M = (4500.0, 5500.0)
 TYPING_RMIN_M = 150.0       # TR40 profiles start here (overlap O ~ 0.99 at 149 m); below = "no type".
                             # Typing below 200 m is fine (user, 2026-11-30), so no higher cut.
@@ -67,10 +76,21 @@ def par_shape(r_m) -> np.ndarray:
     return np.interp(np.asarray(r_m, float), z, v, left=v[0], right=1.0)
 
 
-def k_of_range(r_m, k_far: float = K_DEFAULT) -> np.ndarray:
-    """K(z) on r_m: the near-range table, K_DEFAULT above 900 m, all scaled by k_far / K_DEFAULT."""
-    z = np.array([a for a, _ in K_NEAR_TABLE]); k = np.array([b for _, b in K_NEAR_TABLE])
+def k_of_range(r_m, k_far: float = K_DEFAULT, perp_tail_removed: bool = False) -> np.ndarray:
+    """K(z) on r_m: the near-range table (the tail-free one when the perpendicular near-field tail was
+    subtracted as an A(R)), K_DEFAULT above 900 m, all scaled by k_far / K_DEFAULT."""
+    table = K_NEAR_TABLE_TAILFREE if perp_tail_removed else K_NEAR_TABLE
+    z = np.array([a for a, _ in table]); k = np.array([b for _, b in table])
     return np.interp(np.asarray(r_m, float), z, k, left=k[0], right=K_DEFAULT) * (float(k_far) / K_DEFAULT)
+
+
+def perp_tail_removed(r_m, afterpulse_perp) -> bool:
+    """True when the perpendicular A(R) holds the near-field tail (>= half of PERP_TAIL_REF_MHZ at 200-300 m)."""
+    if afterpulse_perp is None:
+        return False
+    a = np.asarray(afterpulse_perp, float)
+    m = (np.asarray(r_m, float) >= 200) & (np.asarray(r_m, float) <= 300)
+    return bool(m.any() and np.nanmax(a[m]) >= 0.5 * PERP_TAIL_REF_MHZ)
 
 
 def r_att(r_m, nrb, ref_m=R_REF_M) -> np.ndarray:

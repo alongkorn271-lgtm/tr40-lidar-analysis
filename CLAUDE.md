@@ -82,8 +82,11 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   tools/alt_lab/nearfield_check.py, 87 Nov night profiles vs the Mini-MPL): the near-field pulse (∥ analog at
   the 500 mV rail to ~116 m) makes the ∥ channel undershoot at 150–250 m (0.68× at 180 m) and leaves an
   additive tail in ⊥ (1.6× at 150–300 m, gone by ~800 m), so the raw δ reads up to 2.3× high near the
-  ground. The typing corrects it (aerosol_typing: K(z), the ∥ shape table, R scale). NRB / δ sheets
-  stay uncorrected; a raw-level (afterpulse-type) fix is still open.
+  ground. The typing corrects it (aerosol_typing: K(z), the ∥ shape table, R scale). Raw-level fix for
+  the ⊥ tail: `file excel and pdf/afterpulse/NearFieldTail-perp-2026-11/` (A(R) in MHz, 1143 at 150 m →
+  0 at 761 m; tools/alt_lab/perp_tail_AR.py; leave-one-night-out ⊥ shape 0.99–1.03). Loaded as the ⊥
+  afterpulse file it fixes NRB_cross / δ in every sheet, and the typing then switches to the tail-free
+  K(z) table (Parameters perp_tail_removed). The ∥ undershoot is not additive and is not fixed at raw level.
 - **Glue slope is an instrument constant** (~86 ∥ / ~95 ⊥); use robust median +
   night-gain pass. δ reads low = calibration, not a bug: against the co-located Mini-MPL
   K = δ_MPL/δ_TR40 = 3.36 above 900 m (1.41 at 180 m, see the near-range note; Nov 2026 nights,

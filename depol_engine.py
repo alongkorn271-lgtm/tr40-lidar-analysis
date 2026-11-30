@@ -1332,6 +1332,7 @@ def build_daily_depol_from_folders(
     # Two-axis typing (aerosol_typing.py): calibrated delta x R_att, new sheets only.
     typing_sheets: Dict[str, pd.DataFrame] = {}
     k_cal = None
+    tail_removed = False
     if single is None:
         import aerosol_typing as _at
         k_cal = _at.K_DEFAULT if delta_cal_K is None else float(delta_cal_K)
@@ -1339,8 +1340,12 @@ def build_daily_depol_from_folders(
             dv = df_delta_v.drop(columns="Range(m)").to_numpy(float)          # range x time
             nco = df_nrb_co.drop(columns="Range(m)").to_numpy(float)
             r_arr = np.asarray(ref_r, float)
+            if afterpulse_cross is not None:                                    # the ⊥ near-field tail file?
+                ap = np.asarray(afterpulse_cross, float)
+                r_ap = r_arr if ap.size == r_arr.size else 3.75 * np.arange(1, ap.size + 1)
+                tail_removed = _at.perp_tail_removed(r_ap, ap)
             ratt = _at.r_att_tr40(r_arr, nco.T).T                              # near-range ∥ shape removed
-            dcal = _at.k_of_range(r_arr, k_cal)[:, None] * dv                  # K(z): near-range table
+            dcal = _at.k_of_range(r_arr, k_cal, tail_removed)[:, None] * dv    # K(z): near-range table
             typing_sheets = {"Depol_delta_v_cal": _frame([dcal[:, j] for j in range(dcal.shape[1])]),
                              "R_att": _frame([ratt[:, j] for j in range(ratt.shape[1])]),
                              "Depol_delta_p": _frame([c for c in _at.delta_p(dcal, ratt, delta_mol).T]),
@@ -1371,7 +1376,10 @@ def build_daily_depol_from_folders(
                  "Simultaneous co/cross (2 PMT); ratio cancels R^2/overlap/energy; "
                  "molecular-calibrated C; delta masked where cross SNR < snr_min."),
         "delta_cal_K": float(k_cal) if k_cal else np.nan,
-        "typing": (__import__("aerosol_typing").describe(k_cal, delta_mol) if k_cal else "off"),
+        "perp_tail_removed": bool(tail_removed),
+        "typing": ((__import__("aerosol_typing").describe(k_cal, delta_mol)
+                    + ("; perpendicular near-field tail subtracted as A(R) -> tail-free K(z) table" if tail_removed else ""))
+                   if k_cal else "off"),
     }])
 
     out_path = Path(out_path)

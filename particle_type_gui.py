@@ -129,18 +129,20 @@ def read_tr40(path: Path, k: float) -> Dict[str, object]:
     if "Aerosol_class" in xl.sheet_names:
         r, t, cls = _wide(xl, "Aerosol_class")
     elif {"Depol_delta_v", "NRB_co"} <= set(xl.sheet_names):
-        dmol = 0.0042
+        dmol, tail = 0.0042, False
         if "Parameters" in xl.sheet_names:
             prm = pd.read_excel(xl, sheet_name="Parameters")
             if "delta_mol" in prm and pd.notna(prm["delta_mol"].iloc[0]):
                 dmol = float(prm["delta_mol"].iloc[0])
+            if "perp_tail_removed" in prm and pd.notna(prm["perp_tail_removed"].iloc[0]):
+                tail = bool(prm["perp_tail_removed"].iloc[0])
         if not (k and k > 0):
             raise ValueError("this workbook has no Aerosol_class sheet; set K > 0 to type it now")
         r, t, dv = _wide(xl, "Depol_delta_v")
         _, _, nco = _wide(xl, "NRB_co")
         R = at.r_att_tr40(r, nco.T).T
-        cls = at.mask_low(r, at.classify(at.k_of_range(r, k)[:, None] * dv, R, dmol)).astype(float)
-        note = f"typed now: K {k:g}, δ_mol {dmol:g}"
+        cls = at.mask_low(r, at.classify(at.k_of_range(r, k, tail)[:, None] * dv, R, dmol)).astype(float)
+        note = f"typed now: K {k:g}, δ_mol {dmol:g}" + (", ⊥ tail removed" if tail else "")
     else:
         raise ValueError("no Aerosol_class or Depol_delta_v + NRB_co sheet in this workbook")
     ok = pd.notna(t)
