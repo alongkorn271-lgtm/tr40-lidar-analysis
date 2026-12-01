@@ -45,6 +45,8 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `alt_lab_days.py`, `alt_lab_inspect.py` | Per-day day/night bias, and the candidate edges on chosen nights. |
 | `plot_alt_proposal.py`, `rti_check.py` | Figures: now vs proposed against MPL, and an RTI with the ALTs on top for checking by eye. |
 | `collect_pbl.py`, `plot_pbl.py` | Month plot of MPL PBL against our reported (MPL-guided) and unguided ALT. |
+| `type_top.py` | Aerosol top from the typing instead of the Haar edge: R_att threshold (ground-attached / highest run), the class map (aerosol share), and a hybrid (upper top replaced by the threshold top when > 500 m higher). Reads the re-run Nov workbooks (R_att, Aerosol_class, ALT two-layer columns). Result below. |
+| `pol_lab3.py` | Re-test of ⊥ / δ / ∥ confirmed by ⊥ / joint ∥+⊥ (adaptive window) on the data before (`cache_pol/pretail/`) and after the ⊥ near-field tail A(R) (`cache_pol/`, rebuilt from the re-run). Result below. |
 
 ## Results so far (Nov 2026, median |ALT − MPL PBL|, 1–14 → 16–23 Nov)
 | Setting | Score | Notes |
@@ -103,3 +105,44 @@ The original finding:
   - cap 1,000 m: 121 / 138 m.
   - It still piles up ~6 % at the cap corner.
 - Retune with the full MPL year before porting a fix to `pbl_engine`.
+
+## Aerosol top from the typing (`type_top.py`, 2026-12-01)
+Re-run November workbooks (⊥ tail A(R), K(z), R_att on the Mini-MPL scale), usable MPL reference 130 / 121
+profiles. Median |Δ| tune → check, check bias:
+
+| Method | Score | Bias | Notes |
+|---|---|---|---|
+| Gradient upper top (engine now) | 112 → 179 m | −111 m | answers 100 % |
+| Hybrid upper / R ≥ 2.0 highest | 112 → 179 m | −108 m | almost never switches |
+| R ≥ 2.0, ground-attached | 59 → 180 m | −143 m | answers only 60 %, night 505 m |
+| R ≥ 1.5, ground-attached | 369 → 214 m | +37 m | the best threshold differs between the two halves |
+| Class map (aerosol share ≥ 0.5) | ~1,000 → 460 m | +318…+417 m | the R 1.3 edge sits above the MPL top (aerosol tail) |
+| R ≥ 1.3 / 1.2 / 1.1 | ≥ 1,059 → ≥ 487 m | +455…+1,030 m | |
+
+- The typing does not locate the top better than the Haar edge. Thresholds depend on the absolute R_att scale,
+  which moves from night to night (reference window, scale 0.58–0.80 per night), so the best threshold is not
+  stable. Use the typing to label the layers (S5, per-layer δ_p), not to find them.
+- MPL tops above 2.5 km: 15 % of all MPL values, but 5 % is the MPL search limit (≥ 3.7 km) and only 7
+  usable profiles sit at 2.5–3.7 km. In 5 of them the TR40 R_att falls smoothly 2.5 → 1.6 → 1.2 and is
+  1.07–1.20 at the MPL height (a faint tail, no edge); the other 2 are a cloud (window capped at 2.8 km) and
+  a low-signal profile. No threshold catches them without putting every other top ~1 km too high.
+
+## ⊥ / δ after the ⊥ near-field tail fix (`pol_lab3.py`, 2026-12-01)
+Same profiles and reference, adaptive window (k 0.5, a_min 100, cap 750 m, fc 0.005, highest edge ml 0.7).
+Median |Δ| tune → check, before → after the tail A(R):
+
+| Method | Before | After |
+|---|---|---|
+| ∥ adaptive upper (engine) | 112 → 179 m | 112 → 179 m (∥ unchanged) |
+| ⊥ adaptive | 204 → 432 m | 157 → 307 m |
+| ⊥ fixed 400 m | 242 → 496 m | 209 → 419 m |
+| δ adaptive from 500 m | 250 → 599 m | 186 → 565 m |
+| ∥ confirmed by ⊥ (±200 m) | 119 → 207 m | 119 → 182 m |
+| ∥ + ⊥ joint | 149 → 284 m | 134 → 243 m |
+| `ALT_depol_m` (workbook) | 1,038 → 1,308 m | 258 → 619 m (also the `--depol_alt_rmin` 450 m change) |
+
+- The tail fix makes ⊥ about 30 % better and lifts the ∥/⊥ edge agreement from 421 to 448 of 550 profiles,
+  but nothing beats ∥ alone. "∥ confirmed by ⊥" ties with it (182 vs 179 m).
+- Unchanged limits: the ⊥ SNR ≥ 3 top by day is still ~1.6 km (night 5.5 km), and δ steps only
+  0.0093 → 0.0078 across the MPL top.
+- Keep ∥ for detection. ⊥ stays a confirm flag and a typing input.
