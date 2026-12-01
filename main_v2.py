@@ -6588,7 +6588,8 @@ class Step5Page(ctk.CTkFrame):
             body,
             text="R_ref: altitude where aerosol ≈ 0 (typically 4000–8000 m for nighttime TR40).  "
                  "S_a [sr] @ 532 nm measured at Chiang Mai (Mini-MPL + AERONET, 2026): Jan 77, Feb 80, "
-                 "Mar 82; other months 77 (set from the NRB file's month).",
+                 "Mar 82, Nov 75; other months 77 (set from the NRB file's month). Profiles with a cloud "
+                 "below R_ref or a long signal gap are left out (sheet Fernald_status).",
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=480, justify="left",
         ).grid(row=3, column=0, sticky="w", pady=(0, 8))
@@ -7099,6 +7100,8 @@ class Step5Page(ctk.CTkFrame):
                         res["lidar_ratio"].to_excel(xw, index=False, sheet_name="Fernald_lidar_ratio")
                     if "mass_aer" in res:
                         res["mass_aer"].to_excel(xw, index=False, sheet_name="Fernald_mass_aer")
+                    if "status" in res:
+                        res["status"].to_excel(xw, index=False, sheet_name="Fernald_status")
                     if df_aer_cmp is not None:
                         df_aer_cmp.to_excel(xw, index=False, sheet_name="AERONET_comparison")
 
@@ -7115,6 +7118,12 @@ class Step5Page(ctk.CTkFrame):
                     mass_peak = float(np.nanmax(res["mass_aer"].iloc[:, 1:].to_numpy(float)))
                     msg += f" · σ_ext={sig_ext:.1f} m²/g · peak mass={mass_peak:.1f} µg/m³"
                 self._safe(self._log, msg)
+                st = res.get("status")
+                if st is not None and len(st):
+                    c = st["status"].value_counts()
+                    self._safe(self._log, f"Profiles: {int(c.get('ok', 0))} used · {int(c.get('cloud', 0))} cloud "
+                               f"below R_ref · {int(c.get('low_signal', 0)) + int(c.get('no_signal', 0))} low signal "
+                               f"(left out, sheet Fernald_status) · {int((st['gap_filled_bins'] > 0).sum())} with short gaps filled")
                 self._safe(self._log, f"[OK] Saved: {Path(out).resolve()}")
                 self._safe(self.progress.set, 100.0); self._safe(self.pb.set, 1.0)
                 self._safe(self.status.set, "Done", "ok")

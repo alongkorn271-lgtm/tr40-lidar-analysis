@@ -467,8 +467,14 @@ def day_metrics(dayd: Path, day: str, suffixes: List[str]) -> Dict:
         a = _sheet_rows(dayd / "out" / f"Fernald-{day}{sfx}.xlsx", "Fernald_AOD")
         if a:
             from fernald_engine import AOD_META_COLUMNS
-            vals = [x for k, x in a[0].items() if k not in AOD_META_COLUMNS and isinstance(x, (int, float))]
+            vals = [x for k, x in a[0].items() if k not in AOD_META_COLUMNS and isinstance(x, (int, float))
+                    and np.isfinite(x)]
             b["aod_median"] = float(np.median(vals)) if vals else None
+        st = _sheet_rows(dayd / "out" / f"Fernald-{day}{sfx}.xlsx", "Fernald_status")
+        if st:
+            from collections import Counter
+            c = Counter(r.get("status") for r in st)
+            b["fernald_screen"] = (c.get("ok", 0), c.get("cloud", 0), c.get("low_signal", 0) + c.get("no_signal", 0))
         out["blocks"][sfx or "day"] = b
     return out
 
@@ -510,7 +516,9 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
                      f"ALT ต่าง {_f(v['Layer |ours - MPL| (median m)'], '{:.0f}')} m")
         else:
             L.append("- เทียบ MPL: ยังไม่มีข้อมูล MPL ของวันนี้")
-        L.append(f"- AOD (median) {_f(b.get('aod_median'), '{:.3f}')}")
+        L.append(f"- AOD (median) {_f(b.get('aod_median'), '{:.3f}')}"
+                 + (" · Fernald ใช้ {} โปรไฟล์ · ตัดเพราะเมฆ {} · สัญญาณไม่พอ {}".format(*b["fernald_screen"])
+                    if b.get("fernald_screen") else ""))
         L.append("")
     if rec["failed"]:
         L += ["## ขั้นตอนที่ไม่ผ่าน", *[f"- {x}" for x in rec["failed"]], "",
@@ -865,7 +873,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         say(f"   ALT two layer tops: {'on' if ALT_TWO_LAYER else 'off'} (config \"alt_two_layer\")")
         say("   delta cross-cal K: " + ("Depol page default" if DELTA_CAL_K is None else f"{DELTA_CAL_K:g}")
             + " (config \"delta_cal_K\"; 0 = typing sheets off)")
-        say("   Fernald lidar ratio: " + ("monthly measured (Jan 77, Feb 80, Mar 82, else 77 sr)"
+        from fernald_engine import describe_lidar_ratio_table, SA_DEFAULT_SR
+        say("   Fernald lidar ratio: " + (f"monthly measured ({describe_lidar_ratio_table()}, else {SA_DEFAULT_SR:g} sr)"
                                          if FERNALD_SA.lower() == "monthly" else f"{float(FERNALD_SA):g} sr")
             + f", delta-band S_a(R) {'on' if FERNALD_DELTA_SA else 'off'} (config \"fernald_lidar_ratio\", \"fernald_delta_sa\")")
         emit("P", 0, "Starting — copying raw files dropped into month folders")

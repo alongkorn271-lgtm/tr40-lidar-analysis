@@ -71,10 +71,17 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
 - **MPL `.nc` → read with `netCDF4`, never xarray** (xarray was ~580× slower).
   MPL `lidar_ratio` is a fixed 30 sr.
 - **Fernald S_a is the measured lidar ratio** (since 2026-12-01): Mini-MPL + AERONET, Fernald from 5 km
-  (tools/alt_lab/mpl_lidar_ratio.py): 77 / 80 / 82 sr in Jan / Feb / Mar 2026, other months 77
-  (`fernald_engine.lidar_ratio_for_month`; GUI default, Auto run `fernald_lidar_ratio: "monthly"`).
+  (tools/alt_lab/mpl_lidar_ratio.py): 77 / 80 / 82 sr in Jan / Feb / Mar 2026, 75 sr in Nov 2026, other
+  months 77 (`fernald_engine.lidar_ratio_for_month`; GUI default, Auto run `fernald_lidar_ratio: "monthly"`).
   The old δ-band S_a(R) (55/60/65/48 sr) read the uncalibrated δ_v and is off by default. AOD went up ~28 %
-  against the 50–55 sr runs. The wet season (May–Oct) is not measured yet.
+  against the 50–55 sr runs. The wet season (May–Oct) is not measured yet. A new month: download its
+  AERONET L1.5 (with the user's OK), `build_mpl_cache.py <YYYYMM> --src <root>/<Month-YYYY>`, then
+  `mpl_lidar_ratio.py --aeronet <file> --months <YYYYMM> --tag <YYYYMM>`.
+- **Fernald screens profiles** (since 2026-12-01; `fernald_engine.GAP_FILL_MAX_M`, `ALPHA_CLOUD_PER_M`): a cloud
+  below R_ref (layer_classifier jump test, or extinction ≥ 2 km⁻¹ after the inversion) or a signal gap
+  > 150 m leaves the profile out (AOD NaN, sheet `Fernald_status`); shorter gaps are filled. Before, a
+  single noise bin near 4.5 km gave AOD 0 and clouds gave AOD up to 3.2 (Nov 2026: 486 of 634 kept,
+  0 % fake zeros, max 0.43; against AERONET r 0.12 → 0.33, TR40/AERONET 1.09).
 - **MPL depol = our δ: compare directly, do NOT convert** (corrected 2026-09-16, memory
   `mpl_depol_definition`). The MPL alternates linear/circular beams, so SigmaMPL's
   cross/(cross+co) (manual §4.14.1) IS the volume linear ratio δ_V, the same quantity as our cross/co.

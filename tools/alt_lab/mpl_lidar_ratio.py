@@ -1,4 +1,5 @@
-"""Roadmap S6, step 5: column lidar ratio S_a from the Mini-MPL + AERONET (Jan-May 2026).
+"""Roadmap S6, step 5: column lidar ratio S_a from the Mini-MPL + AERONET (Jan-May 2026 by default;
+--aeronet / --months / --tag for other months, e.g. Nov 2026 from the Auto run day folders).
 
 For each AERONET L1.5 AOD(532) (Chiang Mai Met Station; local = UTC + 7 h): the MPL profiles within
 +/-30 min, none with an MPL cloud base below 6 km, are averaged. Total MPL signal = co + 2*cross
@@ -61,11 +62,19 @@ def solve_sa(r, S, bm, aod):
 
 
 def main():
+    import argparse
     sys.stdout.reconfigure(encoding="utf-8")
-    A = al.load_aeronet_lev(REPO / "MPL data" / "AERONET_Chiang_Mai_Met_Sta_2026-Jan-May_L1.5.lev15")
+    ap = argparse.ArgumentParser(description="column lidar ratio from the Mini-MPL + AERONET")
+    ap.add_argument("--aeronet", type=Path,
+                    default=REPO / "MPL data" / "AERONET_Chiang_Mai_Met_Sta_2026-Jan-May_L1.5.lev15")
+    ap.add_argument("--months", nargs="+", default=["202601", "202602", "202603", "202604", "202605"],
+                    help="cache_mpl months (build them first with build_mpl_cache.py)")
+    ap.add_argument("--tag", default="", help="writes results/mpl_lidar_ratio_<tag>.csv")
+    args = ap.parse_args()
+    A = al.load_aeronet_lev(args.aeronet)
     A["t_lt"] = A.Time + pd.Timedelta(hours=7)
     A = A[A.AOD_532nm.notna()].reset_index(drop=True)
-    Z = load_months(["202601", "202602", "202603", "202604", "202605"])
+    Z = load_months(args.months)
     t = pd.DatetimeIndex(Z["t_lt"])
     r = Z["r_km"].astype(float) * 1000.0
     keep = r <= 6000
@@ -89,8 +98,8 @@ def main():
         sa = solve_sa(r, S, bm, float(a.AOD_532nm))
         rows.append(dict(t_lt=a.t_lt, aod532=a.AOD_532nm, angstrom=a.Angstrom_440_675, n_mpl=m.size,
                          snr_ref=snr_ref, S_a=sa))
-    D = pd.DataFrame(rows)
-    D.to_csv(H / "results" / "mpl_lidar_ratio.csv", index=False, encoding="utf-8-sig")
+    D = pd.DataFrame(rows, columns=["t_lt", "aod532", "angstrom", "n_mpl", "snr_ref", "S_a"])
+    D.to_csv(H / "results" / f"mpl_lidar_ratio{'_' + args.tag if args.tag else ''}.csv", index=False, encoding="utf-8-sig")
     ok = D[D.S_a.notna()]
     print(f"AERONET points {len(A)} · matched cloud-free with SNR ok {len(D)} · solved {len(ok)}")
     g = ok.groupby(ok.t_lt.dt.strftime("%Y-%m"))

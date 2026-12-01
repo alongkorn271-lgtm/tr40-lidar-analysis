@@ -16,6 +16,10 @@ cache and give the same answers as from the .nc files.
   python tools/alt_lab/build_mpl_cache.py                 all months
   python tools/alt_lab/build_mpl_cache.py 202601 202604   chosen months
   python tools/alt_lab/build_mpl_cache.py --limit 300     quick test on the first files of each month
+  python tools/alt_lab/build_mpl_cache.py 202611 --src "<root>/November-2026"
+                                                          months the Teams folder does not have yet: the
+                                                          Auto run day folders (<day>/mpl/*.nc, read-only;
+                                                          months by local time, no inventory written)
 """
 from __future__ import annotations
 
@@ -43,9 +47,9 @@ SCAL = {"T": "weather_outside_temperature", "Td": "weather_dew_point", "RH": "we
         "laser_energy": "laser_energy", "lidar_ratio": "lidar_ratio"}
 
 
-def list_files(months=None):
+def list_files(months=None, root=None):
     rows = []
-    for dp, _, fn in os.walk(MPL_ROOT):
+    for dp, _, fn in os.walk(root or MPL_ROOT):
         for f in fn:
             m = NAME.match(f)
             if m and (not months or m.group(1)[:6] in months):
@@ -138,11 +142,17 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("months", nargs="*", help="YYYYMM; default all")
     ap.add_argument("--limit", type=int, help="first N local files per month (writes <month>_test.npz)")
+    ap.add_argument("--src", help="read .nc files from this folder instead of the Teams Level_1 folder")
     a = ap.parse_args()
     (H / "results").mkdir(exist_ok=True)
-    F = list_files(set(a.months) if a.months else None)
+    if a.src:
+        F = list_files(None, Path(a.src))
+        if a.months:
+            F = F[F.t_lt.dt.strftime("%Y%m").isin(a.months)].reset_index(drop=True)
+    else:
+        F = list_files(set(a.months) if a.months else None)
     print(f"{len(F)} files listed, {int(F.local.sum())} on this PC")
-    if not a.limit:
+    if not a.limit and not a.src:
         inventory(F)
     for month in sorted(F.t_lt.dt.strftime("%Y%m").unique()):
         build_month(month, F, a.limit)
