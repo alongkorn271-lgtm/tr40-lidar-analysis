@@ -593,7 +593,7 @@ def particle_type_pics(dayd: Path, day: str, suffixes, say) -> List[str]:
     return made
 
 
-def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, say, tick=None) -> Dict:
+def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, say, tick=None, step6: bool = True) -> Dict:
     """One day through every step. *tick(fraction 0..1, text)* hears where it is."""
     tick = tick or (lambda *_: None)
     dayd = dpath(root, day)
@@ -625,7 +625,7 @@ def process_day(root: Path, day: str, logdir: Path, *, case: str, pics: bool, sa
         folder = block_folder(raw, blk, day)
         res = run_worker("chain", root, day, logdir, block=str(folder), suffix=sfx)
         failed += [f"{blk['tag'] or 'day'}: {x}" for x in res.get("failed", [])]
-        if pics and (dayd / "out" / f"NRB-{day}{sfx}.xlsx").exists():
+        if pics and step6 and (dayd / "out" / f"NRB-{day}{sfx}.xlsx").exists():
             tick(w_head + per * (k + 0.5), f"{day}: saving pictures{part}")
             pr = run_worker("pics", root, day, logdir, suffix=sfx)
             failed += [f"{blk['tag'] or 'day'} pictures: {x}" for x in pr.get("failed", [])]
@@ -815,6 +815,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--pics", action="store_true", help="also write the Step 6 picture archive "
                                                          "(on by default when the config sets \"pics\": true)")
     ap.add_argument("--no-pics", action="store_true", help="skip the picture archive this run")
+    ap.add_argument("--no-step6-pics", action="store_true",
+                    help="skip the Step 6 picture archive (slow on a syncing OneDrive folder) but still draw "
+                         "the particle-type pictures")
     ap.add_argument("--no-publish", action="store_true", help="do not copy results to publish_dir")
     ap.add_argument("--publish-only", action="store_true", help="no fetch, no processing: only publish")
     ap.add_argument("--dry-run", action="store_true")
@@ -950,7 +953,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             def tick(frac, text, d0=d0, d1=d1, i=i):
                 emit("P", f"{d0 + (d1 - d0) * frac:.1f}", f"Day {i + 1}/{len(todo)} · {text}")
             try:
-                rec = process_day(root, d, logdir, case=cfg.get("case_label", "auto"), pics=pics, say=say,
+                rec = process_day(root, d, logdir, case=cfg.get("case_label", "auto"), pics=pics, step6=not a.no_step6_pics, say=say,
                                   tick=tick)
                 state[d] = {"signature": sig, "status": rec["status"], "time": rec["time"],
                             "failed": rec["failed"]}

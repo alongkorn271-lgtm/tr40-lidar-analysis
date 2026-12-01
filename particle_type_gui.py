@@ -149,7 +149,43 @@ def read_tr40(path: Path, k: float) -> Dict[str, object]:
     else:
         raise ValueError("no Aerosol_class or Depol_delta_v + NRB_co sheet in this workbook")
     ok = pd.notna(t)
-    return {"source": "tr40", "t": t[ok], "r_km": r / 1000.0, "img_t": cls[:, ok].T, "note": note}
+    up, lo = _alt_on(t[ok], read_alt(path))
+    return {"source": "tr40", "t": t[ok], "r_km": r / 1000.0, "img_t": cls[:, ok].T, "note": note,
+            "alt_upper": up, "alt_lower": lo}
+
+
+def read_alt(nrb_path: Path) -> Optional[pd.DataFrame]:
+    """Our own aerosol layer tops for an NRB workbook: ALT-<same tag>.xlsx next to it (the ALT step's
+    unguided two-layer columns ALT_upper_m / ALT_lower_m, not the MPL-guided ALT_TR40_m). None if absent."""
+    f = Path(nrb_path).with_name("ALT-" + Path(nrb_path).name[4:])
+    if not f.exists():
+        return None
+    try:
+        df = pd.read_excel(f, sheet_name="ALT_results")
+    except Exception:
+        return None
+    if "ALT_upper_m" not in df.columns:
+        return None
+    out = pd.DataFrame({"t": pd.to_datetime(df["Time"], errors="coerce"),
+                        "upper": pd.to_numeric(df["ALT_upper_m"], errors="coerce"),
+                        "lower": pd.to_numeric(df.get("ALT_lower_m"), errors="coerce")})
+    kept = df["two_layer_kept"] if "two_layer_kept" in df.columns else df.get("two_layer")
+    out["two"] = kept.fillna(False).astype(bool).to_numpy() if kept is not None else False
+    return out.dropna(subset=["t"]).reset_index(drop=True)
+
+
+def _alt_on(times, alt: Optional[pd.DataFrame]):
+    """(upper km, lower km where two layers are kept) on the given profile times; NaN when unmatched."""
+    up, lo = np.full(len(times), np.nan), np.full(len(times), np.nan)
+    if alt is None or alt.empty:
+        return up, lo
+    for i, t in enumerate(times):
+        j = int(np.argmin(np.abs(alt.t - t)))
+        if abs(alt.t.iloc[j] - t) <= pd.Timedelta(minutes=2):
+            up[i] = alt.upper.iloc[j] / 1000.0
+            if alt.two.iloc[j]:
+                lo[i] = alt.lower.iloc[j] / 1000.0
+    return up, lo
 
 
 # ── images ────────────────────────────────────────────────────────────────────
@@ -184,13 +220,23 @@ def draw(fig, data: Dict[str, object], view: str, hmax_km: float, show_pbls: boo
     keep = (r > 0) & (r <= hmax_km)
     ax.pcolormesh(data["t"], r[keep], img[:, keep].T, cmap=ListedColormap(colors), vmin=-0.5,
                   vmax=len(colors) - 0.5, shading="nearest", rasterized=True)
+    line_note = ""
     if show_pbls and data["source"] == "mpl":
         pb = np.asarray(data["pbls"])
         ok = np.isfinite(pb) & (pb > 0)
         ax.plot(data["t"][ok], pb[ok], color="#0b0b0b", lw=1.0, alpha=0.85)
+        line_note = " · black line = MPL pbls"
+    if show_pbls and data["source"] == "tr40" and np.isfinite(data.get("alt_upper", np.array([np.nan]))).any():
+        up, lo = data["alt_upper"], data["alt_lower"]
+        ok = np.isfinite(up)
+        ax.plot(data["t"][ok], up[ok], "o-", color="#0b0b0b", ms=2.5, lw=1.0, alpha=0.9)
+        ok = np.isfinite(lo)
+        if ok.any():
+            ax.plot(data["t"][ok], lo[ok], "o--", color="#0b0b0b", ms=2.0, lw=0.9, alpha=0.8)
+        line_note = " · black = our ALT (upper top; dashed = lower top), from the TR40 alone"
     ax.set_ylim(float(r[keep][0]), hmax_km)
     ax.set_ylabel("height (km AGL)")
-    ax.set_xlabel("local time (UTC+7)" + (" · black line = MPL pbls" if show_pbls and data["source"] == "mpl" else ""))
+    ax.set_xlabel("local time (UTC+7)" + line_note)
     span = data["t"][-1] - data["t"][0]
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M" if span <= pd.Timedelta("1D") else "%d %b %H:%M"))
     ax.set_title(title, loc="left", fontsize=11, fontweight="bold")
@@ -298,7 +344,9 @@ def compare_data(nrb_path: Path, mpl_paths: List[Path], k: float = at.K_DEFAULT,
     cm[:, n_mpl == 0] = 6
     slot_end = np.array([min(t_start[i + 1] if i + 1 < len(t_start) else t_end[i] + pd.Timedelta(minutes=SLOT_MAX_MIN),
                              t_start[i] + pd.Timedelta(minutes=SLOT_MAX_MIN)) for i in range(len(t_start))])
+    alt_up, alt_lo = _alt_on(t_end, read_alt(nrb_path))
     return {"source": "compare", "t_start": t_start, "t_end": t_end, "slot_end": pd.DatetimeIndex(slot_end),
+            "alt_upper": alt_up, "alt_lower": alt_lo,
             "z_km": zc / 1000.0, "edges_km": edges / 1000.0, "cls_tr40": ct, "cls_mpl": cm, "pbls": pbl,
             "n_mpl": n_mpl, "bin_m": bin_m, "dp_spherical": dp_spherical}
 
@@ -347,10 +395,18 @@ def draw_compare(fig, data: Dict[str, object], hmax_km: float, show_pbls: bool, 
     for ax, (C, cm_, (v0, v1), label) in zip(axes, panels):
         ax.set_facecolor("white")
         ax.pcolormesh(X, y, slots(C), cmap=cm_, vmin=v0, vmax=v1, shading="flat", rasterized=True)
-        if show_pbls and ax is not axes[2]:
-            mid = xs + (data["t_end"] - xs) / 2
+        mid = xs + (data["t_end"] - xs) / 2
+        if show_pbls and ax is axes[0]:                    # our own layer tops (TR40 alone, no MPL guide)
+            up, lo = data.get("alt_upper"), data.get("alt_lower")
+            if up is not None and np.isfinite(up).any():
+                ok = np.isfinite(up)
+                ax.plot(mid[ok], up[ok], "o-", color="#0b0b0b", ms=2.5, lw=1.0, alpha=0.9)
+                ok = np.isfinite(lo)
+                if ok.any():
+                    ax.plot(mid[ok], lo[ok], "o--", color="#0b0b0b", ms=2.0, lw=0.9, alpha=0.8)
+        if show_pbls and ax is axes[1]:                    # the MPL's own pbls, for reference
             ok = np.isfinite(data["pbls"])
-            ax.plot(mid[ok], data["pbls"][ok], "o-", color="#0b0b0b", ms=2.5, lw=0.8, alpha=0.8)
+            ax.plot(mid[ok], data["pbls"][ok], "o-", color="#6f6e69", ms=2.0, lw=0.8, alpha=0.8)
         ax.set_ylim(0, hmax_km)
         ax.set_ylabel("km AGL")
         ax.set_title(label, loc="left", fontsize=10)
@@ -359,7 +415,7 @@ def draw_compare(fig, data: Dict[str, object], hmax_km: float, show_pbls: bool, 
     span = data["t_end"][-1] - data["t_start"][0]
     axes[2].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M" if span <= pd.Timedelta("1D") else "%d %b %H:%M"))
     axes[2].set_xlabel(f"local time (UTC+7) · same {data['bin_m']:.0f} m height bins and the TR40 acquisition windows"
-                       + (" · black = MPL pbls" if show_pbls else ""))
+                       + (" · TR40: black = our ALT (upper; dashed = lower) · MPL: gray = its pbls" if show_pbls else ""))
     fig.suptitle(title + f"  (δp spherical/mixed edge {data.get('dp_spherical', at.DP_SPHERICAL):g})", x=0.01, ha="left",
                  fontsize=11, fontweight="bold")
     handles = [Patch(color=c, label=l) for c, l in zip(at.CLASS_COLORS, at.CLASS_NAMES)]
@@ -440,7 +496,7 @@ class ParticleTypePage(ctk.CTkFrame):
         self.hmax_var = tk.StringVar(value="6")
         ctk.CTkEntry(row, textvariable=self.hmax_var, width=60, **theme.input_style()).pack(side="left", padx=(6, 16))
         self.pbls_var = tk.BooleanVar(value=True)
-        checkbox(row, "MPL pbls line", self.pbls_var).pack(side="left", padx=(0, 12))
+        checkbox(row, "ALT / pbls line", self.pbls_var).pack(side="left", padx=(0, 12))
         self.fill_var = tk.BooleanVar(value=True)
         checkbox(row, "MPL depol fill → below noise", self.fill_var).pack(side="left", padx=(0, 12))
 
