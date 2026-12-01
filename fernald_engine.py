@@ -153,21 +153,25 @@ LIDAR_RATIO_BANDS = [
 ]
 
 
-# Measured 532 nm aerosol lidar ratio for Chiang Mai: Mini-MPL co-pol NRB inverted with Fernald from 5 km and
-# constrained to the co-located AERONET AOD (tools/alt_lab/mpl_lidar_ratio.py; 3,228 cloud-free solutions,
-# Jan-Apr 2026). Median per month 77 / 80 / 82 sr in Jan / Feb / Mar (IQR 61-101 sr; by AOD: 75 sr below 0.3,
-# 88 sr at 0.3-0.6). April has 5 points only, so it is not used. November 2026: 75 sr (628 solutions,
-# IQR 58-99, AOD 0.13; AERONET L1.5 downloaded 2026-12-01, MPL from the Auto run day folders). Months
-# without a measurement take SA_DEFAULT_SR = the January value (dry season, AOD 0.20). The delta-band lookup
-# above gave 50-55 sr (it reads the uncalibrated TR40 delta_v), against 75-82 sr measured. Re-measure each
-# month as AERONET data arrive (the wet season May-Oct is not measured yet).
-SA_MEASURED_BY_MONTH = {1: 77.0, 2: 80.0, 3: 82.0, 11: 75.0}
+# Measured 532 nm aerosol lidar ratio for Chiang Mai: Mini-MPL co-pol + 2 cross NRB inverted with Fernald from
+# 5 km and constrained to the AERONET AOD (tools/alt_lab/mpl_lidar_ratio.py), WELL-MIXED CASES ONLY: 13-17 h
+# local (tools/alt_lab/sa_well_mixed.py, since 2026-12-01).
+# Why the afternoon: the solve holds the extinction below the first MPL bin (120 m) at the first-bin value.
+# Haze trapped below it by the night/morning stable layer is seen by AERONET but not by the lidar, so the
+# solved S_a swings with the boundary layer, not with the aerosol:
+# - 7-10 h: 87-107 sr; 10-13 h: ~80; 13-17 h: 55-77; 17-19 h: 67-94 (the evening stable layer);
+# - the pattern holds in every month and at every AOD level, while the Angstrom exponent stays at 1.6-1.7.
+# Afternoon medians: Jan 65 (829 solutions), Feb 71 (320), Mar 61 (123), Nov 2026 62 (285); all months 66.
+# The all-day medians were 77 / 80 / 82 / 75 sr, pulled up by the mornings. April has 5 points, so it is not used.
+# The delta-band lookup above gave 50-55 sr from the uncalibrated TR40 delta_v.
+# Re-measure each month as AERONET data arrive (the wet season May-Oct is not measured yet).
+SA_MEASURED_BY_MONTH = {1: 65.0, 2: 71.0, 3: 61.0, 11: 62.0}
+SA_DEFAULT_SR = 66.0
 
 
 def describe_lidar_ratio_table() -> str:
     names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     return ", ".join(f"{names[m - 1]} {v:g}" for m, v in sorted(SA_MEASURED_BY_MONTH.items()))
-SA_DEFAULT_SR = 77.0
 
 
 def lidar_ratio_for_month(month: int) -> float:

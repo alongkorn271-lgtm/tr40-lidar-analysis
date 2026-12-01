@@ -47,6 +47,8 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `collect_pbl.py`, `plot_pbl.py` | Month plot of MPL PBL against our reported (MPL-guided) and unguided ALT. |
 | `type_top.py` | Aerosol top from the typing instead of the Haar edge: R_att threshold (ground-attached / highest run), the class map (aerosol share), and a hybrid (upper top replaced by the threshold top when > 500 m higher). Reads the re-run Nov workbooks (R_att, Aerosol_class, ALT two-layer columns). Result below. |
 | `pol_lab3.py` | Re-test of ⊥ / δ / ∥ confirmed by ⊥ / joint ∥+⊥ (adaptive window) on the data before (`cache_pol/pretail/`) and after the ⊥ near-field tail A(R) (`cache_pol/`, rebuilt from the re-run). Result below. |
+| `afternoon_aod.py` | Why the TR40 Fernald AOD reads high against AERONET in the afternoon: TR40 vs the co-located Mini-MPL at the same S_a and range, per layer and hour, and both against AERONET. Result below. |
+| `sa_well_mixed.py` | Column lidar ratio from well-mixed cases only (13–17 h): the near-ground signal ratio, PBL and hour-of-day subsets per month, from the mpl_lidar_ratio results. Result below. |
 
 ## Results so far (Nov 2026, median |ALT − MPL PBL|, 1–14 → 16–23 Nov)
 | Setting | Score | Notes |
@@ -146,3 +148,45 @@ Median |Δ| tune → check, before → after the tail A(R):
 - Unchanged limits: the ⊥ SNR ≥ 3 top by day is still ~1.6 km (night 5.5 km), and δ steps only
   0.0093 → 0.0078 across the MPL top.
 - Keep ∥ for detection. ⊥ stays a confirm flag and a typing input.
+
+## Afternoon AOD excess against AERONET (`afternoon_aod.py`, 2026-12-01)
+November 2026, Fernald at 75 sr, 150 m–5 km, TR40 "ok" profiles. The MPL is averaged over ±10 min with
+the same gap rule. Median ratios:
+
+| Local time | TR40/AERONET | MPL/AERONET | TR40/MPL | MPL+AERONET solved S_a |
+|---|---|---|---|---|
+| 7–10 h | 0.79 | 0.64 | 1.34 | 87 sr |
+| 10–14 h | 0.93 | 0.78 | 1.13 | 80 sr |
+| 14–18 h | 1.64 | 1.17 | 1.37 | 61 sr |
+
+- Most of the swing is shared with the MPL, so it is not a TR40 fault. The Ångström exponent stays at
+  1.65–1.71 all day (same aerosol type), but the solved S_a follows the near-ground share of the signal
+  (120–250 m / 0.5–1 km, Spearman 0.51; PBL < 1 km → 89 sr, 1–2 km → 67 sr). In the morning, dense haze
+  sits below the first lidar bin (TR40 150 m, MPL 120 m): AERONET sees it, the lidars do not. In the
+  afternoon it is mixed up into view. The monthly 75 sr is therefore pulled up by the morning cases. The
+  well-mixed value (~61–67 sr) is closer to the true column S_a.
+- On top of that, the TR40 reads ~1.35× the MPL at the same S_a at every hour (the same factor as the
+  typing's R_SCALE_TR40 0.73). That is a TR40 aerosol-scale question still open: reference window,
+  background, glue.
+- Not daytime noise: the TR40/MPL excess is smallest at midday (1.13), when the solar background is
+  highest. The 0.2 nm filter (from 2026-12-01 18:30) should cut noise but is not expected to remove this.
+
+## Lidar ratio from well-mixed cases (`sa_well_mixed.py`, 2026-12-01)
+Median S_a (sr) by local time. The pattern holds in every month and at every AOD level, while the
+Ångström exponent stays at 1.6–1.7:
+
+| Month | 7–10 h | 10–13 h | 13–17 h | 17–19 h |
+|---|---|---|---|---|
+| Jan 2026 | 107 | 84 | **65** | 85 |
+| Feb 2026 | 97 | 77 | **71** | 94 |
+| Mar 2026 | 93 | 49 | **61** | 76 |
+| Nov 2026 | 87 | 85 | **62** | — |
+
+- The solved S_a follows the stable surface layer (night → morning → convective afternoon → evening), not
+  the aerosol. Haze below the first lidar bin (120 m) is seen by AERONET only.
+- The near-ground ratio of 120–250 m to 250–500 m and the MPL PBL height barely separate the cases (S_a 75–78
+  against 79 for all). Only the convective afternoon does.
+- `fernald_engine.SA_MEASURED_BY_MONTH` therefore takes the 13–17 h medians: Jan 65, Feb 71, Mar 61,
+  Nov 62, default 66 (was 77 / 80 / 82 / 75).
+- TR40 Nov at 62 sr against AERONET (±15 min, daytime): 0.94 (0.78 at 7–10 h, 0.81 at 10–13 h, 1.36 at
+  13–17 h), |Δ| 0.049. The afternoon 1.36 is the TR40/MPL scale that is still open.

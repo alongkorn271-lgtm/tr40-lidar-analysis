@@ -70,13 +70,17 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   (shift 0 always gave best r² across 33 files).
 - **MPL `.nc` → read with `netCDF4`, never xarray** (xarray was ~580× slower).
   MPL `lidar_ratio` is a fixed 30 sr.
-- **Fernald S_a is the measured lidar ratio** (since 2026-12-01): Mini-MPL + AERONET, Fernald from 5 km
-  (tools/alt_lab/mpl_lidar_ratio.py): 77 / 80 / 82 sr in Jan / Feb / Mar 2026, 75 sr in Nov 2026, other
-  months 77 (`fernald_engine.lidar_ratio_for_month`; GUI default, Auto run `fernald_lidar_ratio: "monthly"`).
-  The old δ-band S_a(R) (55/60/65/48 sr) read the uncalibrated δ_v and is off by default. AOD went up ~28 %
-  against the 50–55 sr runs. The wet season (May–Oct) is not measured yet. A new month: download its
-  AERONET L1.5 (with the user's OK), `build_mpl_cache.py <YYYYMM> --src <root>/<Month-YYYY>`, then
-  `mpl_lidar_ratio.py --aeronet <file> --months <YYYYMM> --tag <YYYYMM>`.
+- **Fernald S_a is the measured lidar ratio, well-mixed cases** (since 2026-12-01): Mini-MPL + AERONET, Fernald
+  from 5 km (tools/alt_lab/mpl_lidar_ratio.py), 13–17 h local only (tools/alt_lab/sa_well_mixed.py): Jan 65,
+  Feb 71, Mar 61, Nov 2026 62 sr, other months 66 (`fernald_engine.lidar_ratio_for_month`; GUI default, Auto
+  run `fernald_lidar_ratio: "monthly"`). All-day medians (75–82 sr) are pulled up by the mornings: haze
+  trapped below the first lidar bin is seen by AERONET, not by the lidar (the solved S_a goes 87–107 →
+  ~80 → 55–77 → 67–94 sr from morning to evening, in every month and AOD level; Ångström steady 1.6–1.7).
+  The old δ-band S_a(R) (55/60/65/48 sr) read the uncalibrated δ_v and is off by default. The wet season
+  (May–Oct) is not measured yet. A new month: download its AERONET L1.5 (the user OK'd downloads as needed,
+  2026-12-01), `build_mpl_cache.py <YYYYMM> --src <root>/<Month-YYYY>`, `mpl_lidar_ratio.py --aeronet <file>
+  --months <YYYYMM> --tag <YYYYMM>`, then `sa_well_mixed.py`. The TR40 reads ~1.35× the Mini-MPL at the
+  same S_a (open; same factor as R_SCALE_TR40 0.73; tools/alt_lab/afternoon_aod.py).
 - **Fernald screens profiles** (since 2026-12-01; `fernald_engine.GAP_FILL_MAX_M`, `ALPHA_CLOUD_PER_M`): a cloud
   below R_ref (layer_classifier jump test, or extinction ≥ 2 km⁻¹ after the inversion) or a signal gap
   > 150 m leaves the profile out (AOD NaN, sheet `Fernald_status`); shorter gaps are filled. Before, a

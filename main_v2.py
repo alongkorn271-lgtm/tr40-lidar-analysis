@@ -125,7 +125,7 @@ except ImportError:
     _HAS_FERNALD = False
     _SIGMA_PRESETS = {}
     _AOD_META = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
-    _SA_DEFAULT = 77.0
+    _SA_DEFAULT = 66.0
 
     def _sa_for_month(month):
         return _SA_DEFAULT
@@ -6587,8 +6587,8 @@ class Step5Page(ctk.CTkFrame):
         ctk.CTkLabel(
             body,
             text="R_ref: altitude where aerosol ≈ 0 (typically 4000–8000 m for nighttime TR40).  "
-                 "S_a [sr] @ 532 nm measured at Chiang Mai (Mini-MPL + AERONET, 2026): Jan 77, Feb 80, "
-                 "Mar 82, Nov 75; other months 77 (set from the NRB file's month). Profiles with a cloud "
+                 "S_a [sr] @ 532 nm measured at Chiang Mai (Mini-MPL + AERONET, well-mixed 13-17 h): "
+                 "Jan 65, Feb 71, Mar 61, Nov 62; other months 66 (set from the NRB file's month). Profiles with a cloud "
                  "below R_ref or a long signal gap are left out (sheet Fernald_status).",
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=480, justify="left",
