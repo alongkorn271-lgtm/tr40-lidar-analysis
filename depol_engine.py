@@ -803,6 +803,7 @@ def build_daily_depol_from_folders(
     dead_time_ns_perp: Optional[float] = DEAD_TIME_NS_PERP,
     day_glue_from_night_gain: bool = True,
     raw_qc: Optional[pd.DataFrame] = None,
+    delta_cal_K: Optional[float] = None,
     **nrb_kwargs,
 ) -> Dict[str, pd.DataFrame]:
     """
@@ -824,6 +825,12 @@ def build_daily_depol_from_folders(
     photon-only. The dark offset is `dark_offset_par/perp_mv` when given, else the
     median pretrigger analog of the run's night profiles (photon background below
     the day/night switch); without either the check is skipped and logged.
+
+    `delta_cal_K` (default aerosol_typing.K_DEFAULT, the far-field K; 0 or negative = off) adds four
+    sheets after the existing ones: Depol_delta_v_cal (K(z) x delta_v, cross-calibrated on the Mini-MPL,
+    with the near-range K table of aerosol_typing), R_att
+    (NRB_co / beta_mol = 1 at 4.5-5.5 km), Depol_delta_p and Aerosol_class (two-axis codes 0-6,
+    aerosol_typing.py). Existing sheets are unchanged.
 
     `single_channel` = "par" or "perp" processes ONE channel alone (no pairing,
     no δ) — for experiments that record parallel and perpendicular on separate
@@ -1322,6 +1329,36 @@ def build_daily_depol_from_folders(
         "Saturation_perp":   _sig_frame("perp", "saturation_state"),
     }
 
+    # Two-axis typing (aerosol_typing.py): calibrated delta x R_att, new sheets only.
+    typing_sheets: Dict[str, pd.DataFrame] = {}
+    k_cal = None
+    tail_removed = False
+    if single is None:
+        import aerosol_typing as _at
+        k_cal = _at.K_DEFAULT if delta_cal_K is None else float(delta_cal_K)
+        if np.isfinite(k_cal) and k_cal > 0:
+            dv = df_delta_v.drop(columns="Range(m)").to_numpy(float)          # range x time
+            nco = df_nrb_co.drop(columns="Range(m)").to_numpy(float)
+            r_arr = np.asarray(ref_r, float)
+            if afterpulse_cross is not None:                                    # the ⊥ near-field tail file?
+                ap = np.asarray(afterpulse_cross, float)
+                r_ap = r_arr if ap.size == r_arr.size else 3.75 * np.arange(1, ap.size + 1)
+                tail_removed = _at.perp_tail_removed(r_ap, ap)
+            ratt = _at.r_att_tr40(r_arr, nco.T).T                              # near-range ∥ shape removed
+            dcal = _at.k_of_range(r_arr, k_cal, tail_removed)[:, None] * dv    # K(z): near-range table
+            typing_sheets = {"Depol_delta_v_cal": _frame([dcal[:, j] for j in range(dcal.shape[1])]),
+                             "R_att": _frame([ratt[:, j] for j in range(ratt.shape[1])]),
+                             "Depol_delta_p": _frame([c for c in _at.delta_p(dcal, ratt, delta_mol).T]),
+                             "Aerosol_class": _frame([c.astype(float) for c in
+                                                      _at.mask_low(r_arr, _at.classify(dcal, ratt, delta_mol)).T])}
+            if logger:
+                cls = typing_sheets["Aerosol_class"].drop(columns="Range(m)").to_numpy()
+                shares = {n: float(np.mean(cls == i) * 100) for i, n in enumerate(_at.CLASS_NAMES)}
+                logger("Two-axis typing (K %.2f): " % k_cal + " · ".join(
+                    f"{n.split(' (')[0]} {v:.0f} %" for n, v in shares.items() if v >= 1))
+        else:
+            k_cal = None
+
     params = pd.DataFrame([{
         "engine": "depol_engine v1",
         "n_pairs": int(len(ts_list)),
@@ -1338,6 +1375,11 @@ def build_daily_depol_from_folders(
                  if single is not None else
                  "Simultaneous co/cross (2 PMT); ratio cancels R^2/overlap/energy; "
                  "molecular-calibrated C; delta masked where cross SNR < snr_min."),
+        "delta_cal_K": float(k_cal) if k_cal else np.nan,
+        "perp_tail_removed": bool(tail_removed),
+        "typing": ((__import__("aerosol_typing").describe(k_cal, delta_mol)
+                    + ("; perpendicular near-field tail subtracted as A(R) -> tail-free K(z) table" if tail_removed else ""))
+                   if k_cal else "off"),
     }])
 
     out_path = Path(out_path)
@@ -1362,8 +1404,11 @@ def build_daily_depol_from_folders(
         params.to_excel(xw, index=False, sheet_name="Parameters")
         for sheet, d in sig_sheets.items():
             d.to_excel(xw, index=False, sheet_name=sheet)
+        for sheet, d in typing_sheets.items():      # appended last: existing sheets keep their places
+            d.to_excel(xw, index=False, sheet_name=sheet)
 
     return {
+        **{k.lower(): v for k, v in typing_sheets.items()},
         "delta_v": df_delta_v,
         "aerosol_type": df_type,
         "nrb_profile": df_nrb_profile,

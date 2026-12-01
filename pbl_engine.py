@@ -1053,6 +1053,294 @@ def compute_depol_alt(r_m, delta, rmin, rmax, fc, order, pad_frac, tol_m):
     return float(r_win[int(np.nanargmin(W_win))])
 
 
+# -----------------------------------------------------------------------------
+# Two layer tops + the depolarization of each layer (optional, --two_layer)
+# Tuned offline in tools/alt_lab (adapt_lab.py, two_top.py, delta_p.py; Nov 2026 against the
+# Mini-MPL PBL): the upper top with the height-adaptive Haar window scored 108 -> 156 m median
+# |Δ| (tuning -> check days) against 187 -> 441 m for the plain profile track.
+# -----------------------------------------------------------------------------
+TWO_LAYER_RMIN_M = 300.0
+TWO_LAYER_RMAX_M = 4000.0
+UPPER_FC, UPPER_K, UPPER_AMIN_M, UPPER_AMAX_M, UPPER_ML = 0.005, 0.5, 100.0, 750.0, 0.7
+LOWER_FC, LOWER_TOL_M, LOWER_ML = 0.010, 250.0, 0.5
+TWO_LAYER_MIN_SEP_M = 300.0     # closer tops = one layer
+LAYER_DELTA_RMIN_M = 450.0      # delta below ~450 m is not trusted (the parallel chain reads low)
+LAYER_R_MIN = 1.3               # delta_p only where aerosol dominates enough to be stable
+DEPOL_ALT_RMIN_M = 450.0        # same reason: ALT_depol_m used to lock onto that near-range drop
+
+
+def hwct_haar_step_adaptive(x: np.ndarray, r_m: np.ndarray, k: float,
+                            amin_m: float, amax_m: float) -> np.ndarray:
+    """Haar step W[i] = mean(right) - mean(left) with a half-window that grows with height,
+    a(h) = clip(k*h, amin_m, amax_m). Near the ends the window shrinks symmetrically to fit
+    (NaN when even amin_m/2 does not fit), so shallow layers are not lost the way a wide
+    fixed window loses everything below its own width.
+    The half-window is a FRACTIONAL number of bins (the cumulative sum is interpolated), so W
+    changes smoothly with height. Until 2026-11-30 it was rounded to whole bins: the window then
+    grew one bin every 2*dr, W got a saw-tooth with false minima, and the highest-edge rule piled
+    up just below h = 2*amax_m (TR40 Nov: 76/550 upper tops at 1495 m; tools/alt_lab/ripple_check.py)."""
+    x = np.asarray(x, float)
+    r = np.asarray(r_m, float)
+    n = x.size
+    W = np.full(n, np.nan)
+    if n < 5:
+        return W
+    dr = float(np.nanmedian(np.diff(r)))
+    i = np.arange(n, dtype=float)
+    nb = np.clip(k * r, amin_m, amax_m) / dr
+    fit = np.minimum(nb, np.minimum(i, n - i))
+    ok = fit >= max(2.0, amin_m / dr / 2)
+    cs = np.concatenate([[0.0], np.cumsum(x)])
+    grid = np.arange(n + 1, dtype=float)
+    ii, ff = i[ok], fit[ok]
+    c0, cp, cm = np.interp(ii, grid, cs), np.interp(ii + ff, grid, cs), np.interp(ii - ff, grid, cs)
+    W[ok] = (cp - c0) / ff - (c0 - cm) / ff
+    return W
+
+
+def _lowpassed(r_m, y_raw, fc, order, pad_frac):
+    prep = prepare_profile_for_fft(r_m, y_raw)
+    if prep["status"] != "ok" or int(prep["analysis_bins_used"]) < 8:
+        return None
+    ru = np.asarray(prep["r_use"], float)
+    yu = np.asarray(prep["y_use"], float)
+    dr = float(np.nanmedian(np.diff(ru)))
+    return ru, fft_lowpass_fixed_fc(yu, dr=dr, fc=fc, order=order, pad_frac=pad_frac), dr
+
+
+def two_layer_tops(r_m, y_raw, rmin, rmax, order=FFT_ORDER, pad_frac=FFT_PAD_FRAC) -> Tuple[float, float]:
+    """(lower top, upper top) [m] inside [rmin, rmax].
+    upper = the highest falling edge >= 70 % of the strongest, height-adaptive Haar window
+    lower = the lowest falling edge >= 50 % of the strongest, fixed 250 m Haar window"""
+    upper = lower = np.nan
+    s = _lowpassed(r_m, y_raw, UPPER_FC, order, pad_frac)
+    if s is not None:
+        W = hwct_haar_step_adaptive(s[1], s[0], UPPER_K, UPPER_AMIN_M, UPPER_AMAX_M)
+        c = falling_edges(W, s[0], rmin, rmax, multilayer_limit=UPPER_ML)
+        if c:
+            upper = float(max(h for h, _ in c))
+    s = _lowpassed(r_m, y_raw, LOWER_FC, order, pad_frac)
+    if s is not None:
+        W = hwct_haar_step_right_minus_left(s[1], int(max(1, round(LOWER_TOL_M / s[2]))))
+        c = falling_edges(W, s[0], rmin, rmax, multilayer_limit=LOWER_ML)
+        if c:
+            lower = float(min(h for h, _ in c))
+    return lower, upper
+
+
+def layer_depol_stats(r_m, delta, nrb, lower, upper, delta_mol, snr_perp=None) -> Dict[str, float]:
+    """Median delta_v of layer 1 (450 m .. lower-100), layer 2 (lower+100 .. upper-100) and the
+    free troposphere (upper+200 .. upper+700), from bins with SNR_perp >= 3 when given; plus the
+    attenuated scattering ratio R_att (NRB / beta_mol, = 1 at 4.5-5.5 km) and the particle depol
+      delta_p = [(1+dm) dv R - dm (1+dv)] / [(1+dm) R - (1+dv)]   (bins with R_att >= 1.3).
+    R_att ignores extinction (reads ~1.2-1.3x the Fernald ratio), so delta_p here is for comparing
+    layers; the absolute delta is only as good as the depol calibration."""
+    from fernald_engine import molecular_backscatter_532
+    r = np.asarray(r_m, float)
+    dv = np.asarray(delta, float)
+    two = bool(np.isfinite(lower) and np.isfinite(upper) and upper - lower > TWO_LAYER_MIN_SEP_M)
+    out = {"two_layer": two}
+    att = np.asarray(nrb, float) / molecular_backscatter_532(r)
+    ref = (r >= 4500.0) & (r <= 5500.0) & np.isfinite(att)
+    R = att / np.nanmedian(att[ref]) if ref.sum() > 20 and np.nanmedian(att[ref]) > 0 else np.full_like(r, np.nan)
+    good = np.isfinite(dv)
+    if snr_perp is not None:
+        good &= np.asarray(snr_perp, float) >= 3.0
+    top1 = lower if two else upper
+    spans = {"layer1": (LAYER_DELTA_RMIN_M, top1 - 100.0),
+             "layer2": (lower + 100.0, upper - 100.0) if two else (np.nan, np.nan),
+             "free": (upper + 200.0, upper + 700.0)}
+    for name, (a, b) in spans.items():
+        m = good & (r >= a) & (r <= b) if np.isfinite(a) and np.isfinite(b) else np.zeros_like(good)
+        out[f"{name}_delta_v"] = float(np.median(dv[m])) if m.sum() >= 10 else np.nan
+        if name == "free":
+            continue
+        mr = m & np.isfinite(R) & (R >= LAYER_R_MIN)
+        out[f"{name}_R_att"] = float(np.median(R[mr])) if mr.sum() >= 10 else np.nan
+        if mr.sum() >= 10:
+            dm, d, RR = float(delta_mol), dv[mr], R[mr]
+            out[f"{name}_delta_p"] = float(np.median(((1 + dm) * d * RR - dm * (1 + d)) / ((1 + dm) * RR - (1 + d))))
+        else:
+            out[f"{name}_delta_p"] = np.nan
+    return out
+
+
+TWO_LAYER_COLS = ["ALT_lower_m", "ALT_upper_m", "two_layer", "layer1_delta_v", "layer2_delta_v", "free_delta_v",
+                  "layer1_R_att", "layer2_R_att", "layer1_delta_p", "layer2_delta_p"]
+
+
+# -----------------------------------------------------------------------------
+# What each layer is, by time of day, + continuity (with --two_layer; roadmap S5)
+# Rules worked out in tools/alt_lab/s5_labels.py (Nov 2026). The periods follow the sun at the
+# site, so they move with the season; the offsets are first guesses for re-tuning with the
+# Dec–Apr Mini-MPL data (roadmap S6). There is no independent PBL reference yet (roadmap S8),
+# so the night and morning choices rest on boundary-layer physics, not on a score.
+# -----------------------------------------------------------------------------
+SITE_LAT_DEG, SITE_LON_DEG, SITE_UTC_OFFSET_H = 18.853054, 98.958545, 7.0   # TR40 file header (NARIT-CM)
+NIGHT_UNTIL_SUNRISE_H = 2.0     # the new mixed layer is not seen above 300 m until ~2 h after sunrise
+TWO_LAYER_ENTER_M = 500.0       # smoothed tops this far apart start a two-layer run ...
+TWO_LAYER_STAY_M = 300.0        # ... which lasts until they come closer than this (hysteresis)
+CONT_GAP_MIN = 45.0             # profiles further apart than this start a new run
+LAYER_GAP_REL = 0.15            # backscatter climbs >= 15 % again above its minimum between the tops
+LAYER_GAP_MIN_SEP_M = 200.0
+
+
+def sun_times(day, lat: float = SITE_LAT_DEG, lon: float = SITE_LON_DEG,
+              utc_offset_h: float = SITE_UTC_OFFSET_H):
+    """(sunrise, solar noon, sunset) of a local date as local timestamps (NOAA approximation,
+    good to ~2 min; sunrise/sunset at the standard -0.833 deg)."""
+    d = pd.Timestamp(day).normalize()
+    g = 2.0 * np.pi / 365.0 * (d.dayofyear - 1)
+    eqt = 229.18 * (0.000075 + 0.001868 * np.cos(g) - 0.032077 * np.sin(g)
+                    - 0.014615 * np.cos(2 * g) - 0.040849 * np.sin(2 * g))
+    decl = (0.006918 - 0.399912 * np.cos(g) + 0.070257 * np.sin(g) - 0.006758 * np.cos(2 * g)
+            + 0.000907 * np.sin(2 * g) - 0.002697 * np.cos(3 * g) + 0.00148 * np.sin(3 * g))
+    noon = 720.0 - 4.0 * lon - eqt + 60.0 * utc_offset_h
+    phi = np.radians(lat)
+    ha = np.degrees(np.arccos(np.clip(np.cos(np.radians(90.833)) / (np.cos(phi) * np.cos(decl))
+                                      - np.tan(phi) * np.tan(decl), -1.0, 1.0)))
+    m = pd.Timedelta(minutes=1)
+    return d + (noon - 4.0 * ha) * m, d + noon * m, d + (noon + 4.0 * ha) * m
+
+
+def day_period(t) -> str:
+    """'night' (sunset .. sunrise + 2 h), 'morning' (.. solar noon) or 'afternoon' (.. sunset)."""
+    t = pd.Timestamp(t)
+    rise, noon, sset = sun_times(t)
+    if t < rise + pd.Timedelta(hours=NIGHT_UNTIL_SUNRISE_H) or t >= sset:
+        return "night"
+    return "morning" if t < noon else "afternoon"
+
+
+def layer_gap_rise(r_m, y_raw, lower, upper, order=FFT_ORDER, pad_frac=FFT_PAD_FRAC) -> float:
+    """How far the backscatter climbs again above its minimum between the two tops, as a fraction
+    of that minimum (low-passed like the lower top). >= LAYER_GAP_REL = cleaner air between the
+    layers, i.e. the upper layer is detached from the lower one."""
+    if not (np.isfinite(lower) and np.isfinite(upper) and upper - lower >= LAYER_GAP_MIN_SEP_M):
+        return np.nan
+    s = _lowpassed(r_m, y_raw, LOWER_FC, order, pad_frac)
+    if s is None:
+        return np.nan
+    m = (s[0] >= lower) & (s[0] <= upper)
+    if m.sum() < 5:
+        return np.nan
+    y = s[1][m]
+    k = int(np.argmin(y))
+    return float(y[k:].max() / y[k] - 1.0) if y[k] > 0 else np.nan
+
+
+def _median3(x: np.ndarray) -> np.ndarray:
+    """Centred 3-point running median that skips NaN (keeps steps, drops one-profile spikes)."""
+    x = np.asarray(x, float)
+    out = np.full_like(x, np.nan)
+    for i in range(x.size):
+        w = x[max(0, i - 1):i + 2]
+        w = w[np.isfinite(w)]
+        if np.isfinite(x[i]) and w.size:
+            out[i] = float(np.median(w))
+    return out
+
+
+def two_layer_continuity(times, lower, upper) -> np.ndarray:
+    """Two-layer state with memory: the tops are median-filtered over 3 profiles within a run
+    (gaps > CONT_GAP_MIN start a new run); a run of two layers starts when the filtered tops are
+    >= TWO_LAYER_ENTER_M apart and ends when they come closer than TWO_LAYER_STAY_M.
+    Times must be sorted."""
+    t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
+    lo, up = np.asarray(lower, float), np.asarray(upper, float)
+    run = (t.diff() > pd.Timedelta(minutes=CONT_GAP_MIN)).cumsum().to_numpy()
+    lo_s, up_s = np.full_like(lo, np.nan), np.full_like(up, np.nan)
+    for g in np.unique(run):
+        i = run == g
+        lo_s[i], up_s[i] = _median3(lo[i]), _median3(up[i])
+    sep = up_s - lo_s
+    state = np.zeros(lo.size, bool)
+    for i in range(lo.size):
+        prev = state[i - 1] if i and run[i] == run[i - 1] else False
+        state[i] = bool(np.isfinite(sep[i]) and (sep[i] >= TWO_LAYER_ENTER_M or (prev and sep[i] >= TWO_LAYER_STAY_M)))
+    return state
+
+
+def label_layers(period: str, two: bool, gap_rise: float, lower: float, upper: float,
+                 unmerged: bool = False) -> Dict[str, object]:
+    """Name the layers and pick the boundary-layer top for one profile.
+      night     two: near_surface + residual -> PBL = lower top (aerosol trapped near the ground)
+                one: residual                -> PBL not seen (under 300 m or not separable)
+      morning   two: mixed + residual        -> PBL = lower top (mixed layer growing under the residual layer)
+      afternoon two: mixed + mixed           -> PBL = upper top (one mixed layer with an inner step)
+                two, unmerged: as morning    -> the morning's two layers have not merged yet
+      any       one (day): mixed             -> PBL = the top
+    An upper layer with cleaner air below it (gap_rise >= LAYER_GAP_REL) is 'elevated' instead and
+    PBL = lower top. RL_top_m = top of the residual layer when there is one."""
+    top = upper if np.isfinite(upper) else lower
+    out = {"layer1_label": "", "layer2_label": "", "PBL_m": np.nan, "RL_top_m": np.nan, "PBL_rule": "no_top"}
+    if not np.isfinite(top):
+        return out
+    if not (two and np.isfinite(lower) and np.isfinite(upper)):
+        if period == "night":
+            out.update(layer1_label="residual", RL_top_m=top, PBL_rule="night_one_layer")
+        else:
+            out.update(layer1_label="mixed", PBL_m=top, PBL_rule=f"{period}_one_layer")
+        return out
+    elevated = bool(np.isfinite(gap_rise) and gap_rise >= LAYER_GAP_REL)
+    l1 = "near_surface" if period == "night" else "mixed"
+    if elevated:
+        out.update(layer1_label=l1, layer2_label="elevated", PBL_m=lower, PBL_rule=f"{period}_lower_elevated")
+    elif period == "afternoon" and not unmerged:
+        out.update(layer1_label="mixed", layer2_label="mixed", PBL_m=upper, PBL_rule="afternoon_upper")
+    else:
+        out.update(layer1_label=l1, layer2_label="residual", PBL_m=lower, RL_top_m=upper,
+                   PBL_rule=f"{period}_lower" + ("_unmerged" if period == "afternoon" else ""))
+    return out
+
+
+UNMERGED_MAX_DROP_M = 300.0     # a daytime mixed layer does not shrink; a bigger drop = an inner step
+
+
+def _unmerged_after_noon(times, periods, kept, lower) -> np.ndarray:
+    """True for afternoon profiles inside a two-layer run that started before solar noon and has
+    not been broken since (no one-layer profile, no gap > CONT_GAP_MIN): the growing mixed layer
+    has not reached the residual-layer top yet, so the switch to the upper top waits for the merge
+    instead of happening at the clock time. Ends early if the lower top falls more than
+    UNMERGED_MAX_DROP_M below its highest value in the run (then it is not the growing layer)."""
+    t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
+    lo = np.asarray(lower, float)
+    out = np.zeros(len(t), bool)
+    growing, top_max = False, np.nan
+    for i in range(len(t)):
+        cont = i > 0 and kept[i] and kept[i - 1] and t[i] - t[i - 1] <= pd.Timedelta(minutes=CONT_GAP_MIN)
+        if not kept[i]:
+            growing = False
+        elif not cont:
+            growing, top_max = periods[i] != "afternoon", lo[i]
+        elif np.isfinite(lo[i]):
+            top_max = np.nanmax([top_max, lo[i]])
+            if lo[i] < top_max - UNMERGED_MAX_DROP_M:
+                growing = False
+        out[i] = bool(kept[i] and periods[i] == "afternoon" and growing)
+    return out
+
+
+S5_COLS = ["day_period", "two_layer_kept", "layer_gap_rise", "layer1_label", "layer2_label",
+           "PBL_m", "RL_top_m", "PBL_rule"]
+
+
+def apply_layer_rules(df: pd.DataFrame) -> pd.DataFrame:
+    """Add the S5 columns to an ALT table that has Time, ALT_lower_m, ALT_upper_m, layer_gap_rise."""
+    if df.empty or "ALT_lower_m" not in df:
+        return df
+    df = df.sort_values("Time").reset_index(drop=True)
+    df["day_period"] = [day_period(t) for t in df["Time"]]
+    df["two_layer_kept"] = two_layer_continuity(df["Time"], df["ALT_lower_m"], df["ALT_upper_m"])
+    unm = _unmerged_after_noon(df["Time"], df["day_period"].to_numpy(), df["two_layer_kept"].to_numpy(),
+                               df["ALT_lower_m"].to_numpy())
+    lab = [label_layers(p, k, g, lo, up, u) for p, k, g, lo, up, u in
+           zip(df["day_period"], df["two_layer_kept"], df["layer_gap_rise"], df["ALT_lower_m"], df["ALT_upper_m"], unm)]
+    for c in ("layer1_label", "layer2_label", "PBL_m", "RL_top_m", "PBL_rule"):
+        df[c] = [d[c] for d in lab]
+    return df
+
+
 def _definitions_sheet(args) -> pd.DataFrame:
     """What each reported height means — ours and the MPL's are different products."""
     rows = [
@@ -1078,7 +1366,65 @@ def _definitions_sheet(args) -> pd.DataFrame:
         ("Delta_ALT_selected_minus_MPL_m", "ส่วนต่าง",
          "ALT_TR40_m − PBL_MPL_m", "-", "m",
          "ปนทั้งความต่างของเครื่องและของอัลกอริทึม (คืน 22–23 ก.ย. 2569: 72 m)"),
+        ("ALT_depol_m", "ของเรา (δ)",
+         "ขอบที่ δ_v ลดลงแรงที่สุด (ยอดชั้นละอองลอยจาก δ)",
+         f"หาเหนือ {getattr(args, 'depol_alt_rmin', DEPOL_ALT_RMIN_M):g} m", "m AGL",
+         "ก่อน 30/11/2569 ค้นจากช่วงล่าง จึงค้างที่ ~401 m (∥ อ่านต่ำช่วงล่าง ทำให้ δ ล่างสูงผิด)"),
     ]
+    if getattr(args, "two_layer", False):
+        rows += [
+            ("ALT_lower_m", "ของเรา (สองชั้น)",
+             "ยอดชั้นล่าง: ขอบลดลงตัวแรกจากพื้นที่แรง ≥ 50 % ของขอบแรงสุด",
+             f"Haar {LOWER_TOL_M:g} m, fc {LOWER_FC}, {TWO_LAYER_RMIN_M:g}–{TWO_LAYER_RMAX_M:g} m (ตัดที่ SNR/เมฆ)", "m AGL",
+             "ตอนเช้า = ชั้นผสมที่กำลังโต · มี 2 ชั้นราวครึ่งหนึ่งของโปรไฟล์ (พ.ย. 2569)"),
+            ("ALT_upper_m", "ของเรา (สองชั้น)",
+             "ยอดละอองลอยบนสุด: ขอบสูงสุดที่แรง ≥ 70 % ของขอบแรงสุด หน้าต่าง Haar ปรับตามความสูง",
+             f"ครึ่งหน้าต่าง = {UPPER_K} × ความสูง ({UPPER_AMIN_M:g}–{UPPER_AMAX_M:g} m), fc {UPPER_FC}", "m AGL",
+             "ใกล้ PBL ของ MPL ที่สุด (พ.ย. 2569: median |Δ| 108–156 m)"),
+            ("two_layer", "ของเรา (สองชั้น)", f"True = ยอดสองค่าห่างกัน > {TWO_LAYER_MIN_SEP_M:g} m", "-", "-", ""),
+            ("layer1_delta_v / layer2_delta_v / free_delta_v", "ของเรา (δ)",
+             "median δ_v ของชั้นล่าง (450 m ถึงยอดล่าง), ชั้นบน (ยอดล่าง→ยอดบน), เหนือชั้น (ยอดบน+200 ถึง +700 m)",
+             "เฉพาะช่องที่ SNR ⊥ ≥ 3", "-",
+             "ค่าสัมบูรณ์ต่ำกว่า MPL ~3.3 เท่า (ปัญหาคาลิเบรต) — ใช้เปรียบเทียบระหว่างชั้น"),
+            ("layer1_R_att / layer2_R_att", "ของเรา",
+             "อัตราส่วนการกระเจิงแบบลดทอน NRB/β_mol (=1 ที่ 4.5–5.5 km) = ปริมาณละอองลอยโดยประมาณ",
+             "ไม่แก้การลดทอน (สูงกว่าค่า Fernald ~1.2–1.3 เท่า)", "-", ""),
+            ("layer1_delta_p / layer2_delta_p", "ของเรา (δ)",
+             "particle depol ของแต่ละชั้นจาก δ_v และ R_att — แยก 'ชนิด' ออกจาก 'ปริมาณ'",
+             f"δ_mol จากไฟล์ depol · ช่องที่ R_att ≥ {LAYER_R_MIN}", "-",
+             "ใช้เปรียบเทียบระหว่างชั้น; ค่าสัมบูรณ์รอคาลิเบรต δ"),
+            ("day_period", "ของเรา (S5)",
+             "ช่วงเวลาตามดวงอาทิตย์ที่สถานี: night = ตกดิน → ขึ้น + 2 ชม. · morning = ถึงเที่ยงสุริยะ · "
+             "afternoon = ถึงตกดิน",
+             f"พิกัดจากหัวไฟล์ TR40 ({SITE_LAT_DEG:.3f} N, {SITE_LON_DEG:.3f} E) · สูตร NOAA", "-",
+             "เลื่อนตามฤดูเอง · ระยะ +2 ชม. เป็นค่าตั้งต้น ปรับด้วยข้อมูล MPL ธ.ค.–เม.ย. (S6)"),
+            ("two_layer_kept", "ของเรา (S5)",
+             "สถานะสองชั้นหลังกรองความต่อเนื่อง: กรองยอดด้วย median 3 โปรไฟล์ เริ่มเมื่อห่าง ≥ "
+             f"{TWO_LAYER_ENTER_M:g} m และคงอยู่จนห่าง < {TWO_LAYER_STAY_M:g} m",
+             f"ช่วงห่าง > {CONT_GAP_MIN:g} นาที เริ่มนับใหม่", "-",
+             "พ.ย. 2569: สลับไปมาระหว่างโปรไฟล์ติดกันลดจาก 28 % เหลือ 9 %"),
+            ("layer_gap_rise", "ของเรา (S5)",
+             "NRB ไต่ขึ้นใหม่เหนือจุดต่ำสุดระหว่างยอดล่างกับยอดบน (สัดส่วนของจุดต่ำสุด)",
+             f"≥ {LAYER_GAP_REL:g} = มีอากาศใสกว่าคั่น → ชั้นบนลอยแยก (elevated)", "-",
+             "ครึ่งหนึ่งของโปรไฟล์สองชั้นเป็น 0 (ฝุ่นจางลงเรื่อยๆ ไม่มีช่องว่าง)"),
+            ("layer1_label / layer2_label", "ของเรา (S5)",
+             "ชื่อชั้น: mixed = ชั้นผสม · residual = ชั้นค้างจากกลางวัน · near_surface = ชั้นใกล้พื้นตอนกลางคืน · "
+             "elevated = ชั้นลอยแยก",
+             "ตามช่วงเวลา + two_layer_kept + layer_gap_rise", "-",
+             "elevated ยังเป็นแค่เกณฑ์ทางรูปทรง — δ_p ยังยืนยันไม่ได้ (รอคาลิเบรต)"),
+            ("PBL_m", "ของเรา (S5)",
+             "ยอดชั้นขอบเขต: กลางคืน/เช้า สองชั้น = ยอดล่าง · บ่าย = ยอดบน (หรือยอดล่างถ้าสองชั้นของช่วงเช้ายังไม่รวมกัน "
+             "หรือชั้นบนลอยแยก) · ชั้นเดียว = ยอดนั้น · กลางคืนชั้นเดียว = ว่าง (PBL ต่ำกว่า 300 m มองไม่เห็น)",
+             "เป็นค่าใดค่าหนึ่งของ ALT_lower_m / ALT_upper_m เสมอ", "m AGL",
+             "ไม่ใช่ปริมาณเดียวกับ PBL ของ MPL ตอนกลางคืน/เช้า — MPL รายงานยอดชั้นค้าง (= RL_top_m) · "
+             "ยังไม่มีค่าอ้างอิงอิสระมาตัดสิน (S8)"),
+            ("RL_top_m", "ของเรา (S5)", "ยอดชั้นค้าง (กลางคืน และเช้าที่ชั้นผสมยังไม่ถึงยอด)", "-", "m AGL",
+             "พ.ย. 2569: ห่างจาก PBL ของ MPL median 80–115 m"),
+            ("PBL_rule", "ของเรา (S5)",
+             "กฎที่ใช้เลือก PBL_m: <ช่วง>_lower / afternoon_upper / <ช่วง>_one_layer / <ช่วง>_lower_elevated / "
+             "afternoon_lower_unmerged / no_top",
+             f"สองชั้นของช่วงเช้าหยุดตามยอดล่างเมื่อยอดล่างลดลง > {UNMERGED_MAX_DROP_M:g} m", "-", ""),
+        ]
     return pd.DataFrame(rows, columns=["คอลัมน์", "มาจาก", "นิยาม", "ค่าตั้งที่ใช้", "หน่วย", "หมายเหตุ"])
 
 
@@ -1197,6 +1543,13 @@ def main():
                     help="Add an independent delta_v-based ALT and agree/disagree flag")
     ap.add_argument("--depol_confirm_tol_m", type=float, default=300.0,
                     help="NRB vs depol ALT agreement tolerance (m, default 300)")
+    ap.add_argument("--depol_alt_rmin", type=float, default=DEPOL_ALT_RMIN_M,
+                    help="ALT_depol_m is searched above this range (m, default 450: delta below "
+                         "~450 m is biased high because the parallel chain reads low there)")
+    ap.add_argument("--two_layer", action="store_true",
+                    help="Also report two layer tops (ALT_lower_m, ALT_upper_m), with --depol_file the "
+                         "delta_v / R_att / delta_p of each layer, and the S5 layer names + PBL_m / RL_top_m by "
+                         "time of day (new columns; existing ones unchanged)")
 
     # ── SNR-trusted-range cap (Track: signal quality) ─────────────────────────
     ap.add_argument("--no_sat_mask", action="store_true",
@@ -1257,6 +1610,22 @@ def main():
             print(f"[depol] loaded {len(depol_map)} delta_v profile(s) from {Path(args.depol_file).name}")
         except Exception as e:
             print(f"[WARN] could not load depol file: {e}")
+
+    # --two_layer: the perpendicular SNR (to trust delta per bin) and delta_mol, from the same
+    # depol workbook; without them the layer delta uses every finite bin and delta_mol 0.0042
+    r_snrx, snrx_map, delta_mol_layers = None, {}, 0.0042
+    if args.two_layer and depol_map:
+        try:
+            r_snrx, snrx_map = load_snr_profiles(Path(args.depol_file), "SNR_cross")
+        except Exception as e:
+            print(f"[two_layer] no SNR_cross sheet ({e}) — layer delta uses every finite bin")
+        try:
+            prm = pd.read_excel(args.depol_file, sheet_name="Parameters")
+            if "delta_mol" in prm.columns and pd.notna(prm["delta_mol"].iloc[0]):
+                delta_mol_layers = float(prm["delta_mol"].iloc[0])
+        except Exception:
+            pass
+        print(f"[two_layer] delta_mol {delta_mol_layers:g} · SNR_cross profiles {len(snrx_map)}")
 
     # Optional SNR profiles (signal-quality cap) — read from the SAME NRB workbook,
     # which carries an "SNR" sheet on the same range grid / slots as the NRB.
@@ -1517,11 +1886,16 @@ def main():
             profile_res["cloud_screened"] = bool(cloud_flag)
 
             # ── Track 2: independent depol ALT + agreement flag ──────────────
+            # delta below depol_alt_rmin is biased high, and the Haar window reaching down into
+            # it put the "edge" on the window floor (401 m before 2026-11-30): blank it first,
+            # so neither the low-pass nor the Haar window ever sees those bins.
+            dep_rmin = max(float(prof_rmin), float(args.depol_alt_rmin))
             if (args.depol_confirm and delta_prof is not None
-                    and _valid_window(prof_rmin, prof_rmax)):
+                    and _valid_window(dep_rmin, prof_rmax)):
                 try:
+                    delta_cut = np.where(np.asarray(r_m, float) >= dep_rmin, delta_prof, np.nan)
                     a_dep = compute_depol_alt(
-                        r_m, delta_prof, prof_rmin, prof_rmax,
+                        r_m, delta_cut, dep_rmin, prof_rmax,
                         args.fc, args.order, args.pad_frac, args.tol_m)
                     profile_res["ALT_depol_m"] = a_dep
                     nrb_alt = profile_res.get("PBL_TR40_m", np.nan)
@@ -1534,6 +1908,33 @@ def main():
                 except Exception:
                     profile_res["ALT_depol_m"] = np.nan
                     profile_res["depol_confirm"] = "error"
+
+            # ── Two layer tops + the delta of each layer (--two_layer) ─────────
+            #    Own window, as tuned offline: 300-4000 m, capped at the SNR-trusted
+            #    top and below the lowest elevated cloud (v2 detector).
+            if args.two_layer:
+                try:
+                    tl_hi = TWO_LAYER_RMAX_M
+                    if np.isfinite(snr_trusted) and snr_trusted > TWO_LAYER_RMIN_M:
+                        tl_hi = min(tl_hi, float(snr_trusted))
+                    import layer_classifier as _lc
+                    for _c in _lc.detect_clouds(r_m, ycol, None, max_range_m=tl_hi):
+                        if _c["base_m"] > TWO_LAYER_RMIN_M:
+                            tl_hi = min(tl_hi, _c["base_m"] - _lc.CLOUD_MARGIN_M)
+                            break
+                    lo_top, up_top = (two_layer_tops(r_m, ycol, TWO_LAYER_RMIN_M, tl_hi, args.order, args.pad_frac)
+                                      if tl_hi > TWO_LAYER_RMIN_M else (np.nan, np.nan))
+                    profile_res["ALT_lower_m"], profile_res["ALT_upper_m"] = lo_top, up_top
+                    profile_res["two_layer"] = bool(np.isfinite(lo_top) and np.isfinite(up_top)
+                                                    and up_top - lo_top > TWO_LAYER_MIN_SEP_M)
+                    profile_res["layer_gap_rise"] = layer_gap_rise(r_m, ycol, lo_top, up_top, args.order, args.pad_frac)
+                    if delta_prof is not None:
+                        sx = (np.interp(r_m, r_snrx, snrx_map[slot], left=np.nan, right=np.nan)
+                              if snrx_map and slot in snrx_map else None)
+                        profile_res.update(layer_depol_stats(r_m, delta_prof, ycol, lo_top, up_top,
+                                                             delta_mol_layers, sx))
+                except Exception as e:
+                    print(f"[two_layer] {slot}: {e}")
 
         guided_alt = guided_res["PBL_TR40_m"]
         profile_alt = profile_res["PBL_TR40_m"]
@@ -1674,6 +2075,9 @@ def main():
                 "cloud_screened": bool(profile_res.get("cloud_screened", False)),
             }
         )
+        if args.two_layer:      # appended last: the existing columns keep their places and meaning
+            results_rows[-1].update({c: profile_res.get(c, False if c == "two_layer" else np.nan)
+                                     for c in TWO_LAYER_COLS + ["layer_gap_rise"]})
 
         # ── Track 3: Cloud detection per profile ───────────────────────────
         if args.cloud_detect and nrb_ok:
@@ -1750,6 +2154,10 @@ def main():
         df_alt["Delta_TR40_minus_MPL_m"] = df_alt["Delta_ALT_selected_minus_MPL_m"]
         df_alt["PBL_TR40_m"] = df_alt["ALT_TR40_m"]
 
+    # ── What each layer is + the boundary-layer top (--two_layer; roadmap S5) ──
+    if args.two_layer and not df_alt.empty:
+        df_alt = apply_layer_rules(df_alt)
+
     # Summary
     summary = []
     for mode, g in df_alt.groupby("ALT_selected_source"):
@@ -1809,6 +2217,19 @@ def main():
             "Cloud_max_layers": int(args.cloud_max_layers),
             "Cloud_search_rmin_m": float(args.cloud_search_rmin),
             "Cloud_search_rmax_m": float(args.cloud_search_rmax),
+
+            # Depol ALT start + two layer tops (2026-11-30)
+            "Depol_ALT_rmin_m": float(args.depol_alt_rmin),
+            "Two_layer_enabled": bool(args.two_layer),
+            "Two_layer_window_m": f"{TWO_LAYER_RMIN_M:g} to {TWO_LAYER_RMAX_M:g} (SNR + cloud capped)",
+            "Two_layer_upper": f"adaptive Haar k {UPPER_K}, {UPPER_AMIN_M:g}-{UPPER_AMAX_M:g} m, fc {UPPER_FC}, highest >= {UPPER_ML}",
+            "Two_layer_lower": f"Haar {LOWER_TOL_M:g} m, fc {LOWER_FC}, lowest >= {LOWER_ML}",
+            "Two_layer_delta_mol": float(delta_mol_layers) if args.two_layer else np.nan,
+            "S5_site_lat_lon": f"{SITE_LAT_DEG:.6f} N, {SITE_LON_DEG:.6f} E, UTC+{SITE_UTC_OFFSET_H:g}",
+            "S5_night_until_sunrise_plus_h": NIGHT_UNTIL_SUNRISE_H,
+            "S5_two_layer_enter_stay_m": f"{TWO_LAYER_ENTER_M:g} / {TWO_LAYER_STAY_M:g} (3-profile median, gap > {CONT_GAP_MIN:g} min = new run)",
+            "S5_layer_gap_rel": LAYER_GAP_REL,
+            "S5_unmerged_max_drop_m": UNMERGED_MAX_DROP_M,
         }]
     )
 

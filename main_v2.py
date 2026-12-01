@@ -9,6 +9,7 @@ Phase 5: Step 4 migrated + configurable save figsize (this commit)
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -115,11 +116,19 @@ try:
     from fernald_engine import (
         compute_fernald_from_nrb_df as _fernald_run,
         SIGMA_EXT_PRESETS as _SIGMA_PRESETS,
+        AOD_META_COLUMNS as _AOD_META,
+        SA_DEFAULT_SR as _SA_DEFAULT,
+        lidar_ratio_for_month as _sa_for_month,
     )
     _HAS_FERNALD = True
 except ImportError:
     _HAS_FERNALD = False
     _SIGMA_PRESETS = {}
+    _AOD_META = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
+    _SA_DEFAULT = 66.0
+
+    def _sa_for_month(month):
+        return _SA_DEFAULT
 
 # AERONET AOD comparison (Step 5 — Track 1 validation)
 try:
@@ -167,6 +176,31 @@ try:
 except Exception:
     _HAS_RAWQC = False
 
+# One folder per local day, <root>/<YYYY-MM-DD>/{raw, mpl, out} (Step 1 builds it),
+# and the DCT-04 experiment report that Raw QC writes beside its check sheet
+try:
+    import day_folder as _dayf
+    _HAS_DAYF = True
+except Exception:
+    _HAS_DAYF = False
+try:
+    import experiment_log_sheet as _els
+    _HAS_ELS = True
+except Exception:
+    _HAS_ELS = False
+# Auto run (fetch + every step, unattended) as its own sidebar page — auto_run_gui.py
+try:
+    from auto_run_gui import AutoRunPage as _AutoRunPage
+    _HAS_AUTORUN = True
+except Exception:
+    _HAS_AUTORUN = False
+# Mini-MPL particle type RTI as its own sidebar page — particle_type_gui.py
+try:
+    from particle_type_gui import ParticleTypePage as _ParticleTypePage
+    _HAS_PTYPE = True
+except Exception:
+    _HAS_PTYPE = False
+
 # Matplotlib (Step 2 + Step 4 plots)
 import matplotlib
 matplotlib.use("TkAgg")
@@ -193,6 +227,8 @@ class AppState:
         self.rawqc_output: Optional[str] = None
         self.rawqc_df: Optional[pd.DataFrame] = None
         self.rawqc_folder: Optional[str] = None
+        # The day folder Step 1 set up (<root>/<YYYY-MM-DD> holding raw/ mpl/ out/)
+        self.day_folder: Optional[str] = None
         self._cbs: List[Callable] = []
 
     def register_cb(self, fn: Callable):
@@ -223,6 +259,10 @@ class AppState:
 
     def set_rawqc(self, p: str, df: pd.DataFrame, folder: str):
         self.rawqc_output, self.rawqc_df, self.rawqc_folder = p, df, folder
+        self._notify()
+
+    def set_day_folder(self, p: str):
+        self.day_folder = p
         self._notify()
 
 
@@ -292,6 +332,51 @@ class PageHeader(ctk.CTkFrame):
                 text_color=theme.TEXT_SECONDARY,
                 anchor="w",
             ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+
+def _norm_lower_troposphere(r, Z):
+    """Each profile (column) of Z ÷ its own max between the profile start and
+    depol_engine.NRB_NORM_MAX_RANGE_M (6 km) — how the prototype's NRB_cross_norm is
+    normalised — or ÷ the column's own max when r is unknown or the window is empty."""
+    try:
+        from depol_engine import NRB_NORM_MAX_RANGE_M as top
+    except Exception:
+        top = 6000.0
+    Z = np.asarray(Z, float)
+    if r is not None:
+        rr = np.asarray(r, float)
+        win = (rr >= NRB_MIN_RANGE_M) & (rr <= top)
+    else:
+        win = np.ones(Z.shape[0], bool)
+    out = np.full_like(Z, np.nan)
+    for j in range(Z.shape[1]):
+        y = Z[:, j]
+        w = win & np.isfinite(y)
+        mx = np.nanmax(y[w]) if w.any() else (np.nanmax(y) if np.isfinite(y).any() else np.nan)
+        if np.isfinite(mx) and mx > 0:
+            out[:, j] = y / mx
+    return out
+
+
+def _autowrap(label, margin: int = 6, minimum: int = 120):
+    """Wrap a label's text at the width the layout gives it (grid it sticky="ew").
+    The <Configure> width is in screen pixels and wraplength in unscaled ones.
+
+    Bound on the label's outer frame: CTkLabel.bind() would also bind its inner canvas
+    and tk.Label, whose widths differ, and the two would reset wraplength forever."""
+    def on(e):
+        try:
+            s = ctk.ScalingTracker.get_widget_scaling(label)
+        except Exception:
+            s = 1.0
+        w = max(minimum, int(e.width / s) - margin)
+        try:
+            if label.cget("wraplength") != w:
+                label.configure(wraplength=w)
+        except Exception:
+            pass
+    tk.Misc.bind(label, "<Configure>", on, "+")
+    return label
 
 
 class FieldRow(ctk.CTkFrame):
@@ -432,6 +517,15 @@ NAV_ITEMS = [
     ("step4", "Display / Visualize", "🌈"),  # 6
     ("step7", "Validation",          "✅"),  # 7
 ]
+# Own display page (user, 2026-11-30): the Mini-MPL particle classes as an RTI. Added last so no
+# existing step number changes.
+if _HAS_PTYPE:
+    NAV_ITEMS.append(("ptype", "Particle type", "🧩"))  # 8
+# Not a step: it runs all of them for the chosen days (auto_pipeline.py), so it gets its
+# own sidebar section instead of a step number.
+AUTO_NAV_ITEMS = [
+    ("autorun", "Auto run", "🤖"),
+]
 
 
 class Sidebar(ctk.CTkFrame):
@@ -508,6 +602,24 @@ class Sidebar(ctk.CTkFrame):
             btn.grid(row=2 + i, column=0, sticky="ew", padx=12, pady=2)
             self._nav_buttons[step_id] = btn
 
+        # ── Automation section ────────────────────────────────────────────
+        n = len(NAV_ITEMS)
+        self.section_label2 = ctk.CTkLabel(
+            self, text="AUTOMATION", font=(theme.FONT_FAMILY, 10, "bold"),
+            text_color=theme.TEXT_MUTED, anchor="w",
+        )
+        if _HAS_AUTORUN:
+            self.section_label2.grid(row=2 + n, column=0, sticky="ew", padx=24, pady=(20, 8))
+            for i, (sid, label, icon) in enumerate(AUTO_NAV_ITEMS):
+                self._full_text[sid] = f"  {icon}   {label}"
+                self._icon_text[sid] = f" {icon}"
+                btn = ctk.CTkButton(
+                    self, text=self._full_text[sid], command=lambda s=sid: self.on_navigate(s),
+                    **theme.nav_item_style(active=False),
+                )
+                btn.grid(row=3 + n + i, column=0, sticky="ew", padx=12, pady=2)
+                self._nav_buttons[sid] = btn
+
         # ── User profile (bottom) ─────────────────────────────────────────
         self.profile = ctk.CTkFrame(self, fg_color=theme.CREAM_SOFT,
                                     corner_radius=theme.RADIUS_BUTTON, height=56)
@@ -559,12 +671,15 @@ class Sidebar(ctk.CTkFrame):
         if self.collapsed:
             self.logo_sub.grid_remove()
             self.section_label.grid_remove()
+            self.section_label2.grid_remove()
             self.profile_name.grid_remove()
             self.profile_sub.grid_remove()
             self.logo_main.configure(text="L")
         else:
             self.logo_sub.grid()
             self.section_label.grid()
+            if _HAS_AUTORUN:
+                self.section_label2.grid()
             self.profile_name.grid()
             self.profile_sub.grid()
             self.logo_main.configure(text="LiDAR")
@@ -589,6 +704,15 @@ class Step1Page(ctk.CTkFrame):
         self._copol_df: Optional[pd.DataFrame] = None
         self._crosspol_norm_df: Optional[pd.DataFrame] = None
         self._rti_cbar = None
+        # Day folder: <root>/<YYYY-MM-DD>/{raw, mpl, out}, built before the run
+        self.organize = tk.BooleanVar(value=_HAS_DAYF)
+        self.day_root = tk.StringVar()
+        self.raw_src = tk.StringVar()
+        self.org_mode = tk.StringVar(value="Copy")
+        self._auto_root = ""   # last root / output filled in by the page, so a hand-set one is kept
+        self._auto_out = ""
+        for v in (self.date, self.day_root, self.organize):
+            v.trace_add("write", lambda *_: self._refresh_auto_out())
 
         # Layout
         self.grid_columnconfigure(0, weight=2)
@@ -605,14 +729,16 @@ class Step1Page(ctk.CTkFrame):
         header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
 
         # ── Left column (form) ─────────────────────────────────────────────
-        left = ctk.CTkFrame(self, fg_color="transparent")
+        # scrollable: with the day-folder card the form is taller than a small window
+        left = ctk.CTkScrollableFrame(self, fg_color="transparent")
         left.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
         left.grid_columnconfigure(0, weight=1)
 
-        self._build_input_card(left).grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        self._build_param_card(left).grid(row=1, column=0, sticky="ew", pady=(0, 12))
-        self._build_output_card(left).grid(row=2, column=0, sticky="ew", pady=(0, 12))
-        self._build_run_card(left).grid(row=3, column=0, sticky="ew")
+        self._build_input_card(left).grid(row=0, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_day_card(left).grid(row=1, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_param_card(left).grid(row=2, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_output_card(left).grid(row=3, column=0, sticky="ew", pady=(0, 12), padx=(0, 6))
+        self._build_run_card(left).grid(row=4, column=0, sticky="ew", padx=(0, 6))
 
         # ── Right column (console) ─────────────────────────────────────────
         right = ctk.CTkFrame(self, fg_color="transparent")
@@ -635,7 +761,7 @@ class Step1Page(ctk.CTkFrame):
         body = card.body
 
         ctk.CTkLabel(
-            body, text="Folder containing MPL CSV files",
+            body, text="Folder with the Mini-MPL files (.nc or CSV)",
             font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY, anchor="w",
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
 
@@ -648,11 +774,58 @@ class Step1Page(ctk.CTkFrame):
         ).grid(row=1, column=1)
         body.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
-            body, text="Filenames must contain YYYYMMDDHHMM (12 digits)",
-            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        _autowrap(ctk.CTkLabel(
+            body, text="Filenames must contain YYYYMMDDHHMM (12 digits) · .nc names are UTC, local = UTC+7",
+            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w", justify="left",
+        )).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
+        return card
+
+    def _build_day_card(self, parent) -> Card:
+        """Where the day's data and products go: <root>/<YYYY-MM-DD>/raw · mpl · out."""
+        card = Card(parent, title="Day folder", icon="🗂️")
+        body = card.body
+        body.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkCheckBox(
+            body, text="Organize into a day folder (raw · mpl · out)",
+            variable=self.organize, command=self._on_organize_toggle,
+            font=theme.F_SMALL, text_color=theme.TEXT_PRIMARY,
+            fg_color=theme.ORANGE, hover_color=theme.ORANGE_HOVER,
+            border_color=theme.BORDER, checkmark_color="#fff",
+            corner_radius=4, border_width=2,
+            state="normal" if _HAS_DAYF else "disabled",
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+
+        rows = [("Root — the folder that holds the day folders", self.day_root, self.pick_root),
+                ("Licel raw folder to sort into raw/ (optional)", self.raw_src, self.pick_raw_src)]
+        for k, (label, var, cmd) in enumerate(rows):
+            _autowrap(ctk.CTkLabel(body, text=label, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
+                                   anchor="w", justify="left")).grid(
+                row=1 + 2 * k, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+            ctk.CTkEntry(body, textvariable=var, **theme.input_style()).grid(
+                row=2 + 2 * k, column=0, sticky="ew", padx=(0, 8))
+            ctk.CTkButton(body, text="Browse…", command=cmd, width=100,
+                          **theme.secondary_button_style()).grid(row=2 + 2 * k, column=1)
+
+        mode = ctk.CTkFrame(body, fg_color="transparent")
+        mode.grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ctk.CTkLabel(mode, text="Files:", font=theme.F_SMALL,
+                     text_color=theme.TEXT_SECONDARY).pack(side="left", padx=(0, 6))
+        ctk.CTkSegmentedButton(
+            mode, values=["Copy", "Move"], variable=self.org_mode, font=theme.F_SMALL,
+            selected_color=theme.ORANGE, selected_hover_color=theme.ORANGE_HOVER,
+        ).pack(side="left")
+        _autowrap(ctk.CTkLabel(
+            body,
+            text=("<root>/<YYYY-MM-DD>/raw · mpl · out. Every file goes to the folder of its own local "
+                  "date — one UTC folder of MPL files fills two days (00:00–06:55 lands in the next "
+                  "day's mpl/). Files already in place are skipped and nothing is overwritten; each copy "
+                  "or move is logged in <root>/_manifest-organize.csv. Move applies to the Mini-MPL files "
+                  "only: Licel raw files are always copied, so the originals stay. "
+                  "The output below goes to <day>/out/."),
+            font=(theme.FONT_FAMILY, 10), text_color=theme.TEXT_MUTED, anchor="w", justify="left",
+        )).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         return card
 
     def _build_param_card(self, parent) -> Card:
@@ -801,13 +974,62 @@ class Step1Page(ctk.CTkFrame):
         self.console.log(msg)
 
     def pick_folder(self):
-        p = filedialog.askdirectory(title="Select MPL CSV folder")
-        if not p:
-            return
+        p = filedialog.askdirectory(title="Select the Mini-MPL folder")
+        if p:
+            self._on_folder_picked(p)
+
+    def _on_folder_picked(self, p: str):
         self.folder.set(p)
         self._log(f"Folder: {p}")
-        self.out_path.set(str(Path(p) / "rmin-rmax.xlsx"))
-        self._log(f"Output: {self.out_path.get()}")
+        if _HAS_DAYF:
+            # one UTC folder of MPL files spans two local days: say so, and preset the
+            # Date to the day most of the files belong to (the user can still change it)
+            days = _dayf.local_dates(p, "mpl")
+            if days:
+                self._log("Local dates in this folder: "
+                          + ", ".join(f"{d} ({n} files)" for d, n in days.items()))
+                if not self.date.get().strip():
+                    best = max(days, key=lambda d: (days[d], d))
+                    self.date.set(best)
+                    self._log(f"Date set to {best} — change it to process another day")
+            if not self.day_root.get().strip() or self.day_root.get().strip() == self._auto_root:
+                self._auto_root = str(_dayf.infer_root(p))
+                self.day_root.set(self._auto_root)
+        self._refresh_auto_out()
+        if self.out_path.get():
+            self._log(f"Output: {self.out_path.get()}")
+
+    def pick_root(self):
+        p = filedialog.askdirectory(title="Folder that holds the day folders (YYYY-MM-DD)")
+        if p:
+            self.day_root.set(p)
+
+    def pick_raw_src(self):
+        p = filedialog.askdirectory(title="Licel raw folder to sort into the day folders")
+        if p:
+            self.raw_src.set(p)
+
+    def _on_organize_toggle(self):
+        self._refresh_auto_out()
+
+    def _set_auto_out(self, p: str):
+        self.out_path.set(p)
+        self._auto_out = p
+
+    def _refresh_auto_out(self):
+        """Keep the output path on its default (<day>/out/MPL-<date>.xlsx, or
+        <folder>/rmin-rmax.xlsx without a day folder) until the user picks one."""
+        cur = self.out_path.get().strip()
+        if cur and cur != self._auto_out:
+            return
+        new = ""
+        day, root = self.date.get().strip(), self.day_root.get().strip()
+        if self.organize.get() and _HAS_DAYF:
+            if root and _dayf.DAY_RE.match(day):
+                new = str(Path(root) / day / "out" / f"MPL-{day}.xlsx")
+        elif self.folder.get().strip():
+            new = str(Path(self.folder.get().strip()) / "rmin-rmax.xlsx")
+        self._set_auto_out(new)
 
     def pick_output(self):
         out = filedialog.asksaveasfilename(
@@ -818,15 +1040,51 @@ class Step1Page(ctk.CTkFrame):
             self.out_path.set(out)
             self._log(f"Output: {out}")
 
+    def _organize_day(self, src: Path, root: Path, date_text: str, raw_src: str, mode: str) -> Path:
+        """Sort the MPL files of *src* (and the Licel files of *raw_src*) into
+        <root>/<local date>/mpl|raw and return the day folder of the date to process."""
+        target_date, _ = _s1_collect_actual_files(src, date_text, "")   # the Date, or the only date
+        day = target_date.strftime("%Y-%m-%d")
+        dayd = _dayf.ensure_day(root, day)
+        self._safe(self._log, f"Day folder: {dayd}  ({mode} · files already in place are skipped)")
+        jobs = [("MPL", "mpl", src)] + ([("raw", "raw", Path(raw_src))] if raw_src else [])
+        for what, kind, folder in jobs:
+            kmode = "copy" if kind == "raw" else mode      # the instrument's raw files are never moved
+            counts = _dayf.apply(_dayf.plan(folder, root, kind), root, mode=kmode,
+                                 log=lambda m: self._safe(self._log, m))
+            if not counts:
+                self._safe(self._log, f"   {what}: no {what} files in {folder}")
+            elif kind == "raw" and mode == "move":
+                self._safe(self._log, "   raw: copied, not moved — the original raw files stay in the source")
+            for d, c in counts.items():
+                self._safe(self._log, f"   {what} → {d}/{kind}: {c['new']} new, {c['same']} already there"
+                           + (f" ({c['dup']} identical copies left in the source)"
+                              if kmode == "move" and c.get("dup") else "")
+                           + (f", {c['conflict']} left alone (a different file has that name)"
+                              if c["conflict"] else "") + ("" if d == day else "  (another day)"))
+        return dayd
+
     def run(self):
         folder = self.folder.get().strip()
         out_path = self.out_path.get().strip()
+        organize = bool(self.organize.get()) and _HAS_DAYF
+        root = self.day_root.get().strip()
+        raw_src = self.raw_src.get().strip()
+        mode = "move" if self.org_mode.get() == "Move" else "copy"
         if not folder or not os.path.isdir(folder):
             messagebox.showerror("Error", "Please choose a valid folder.")
             return
-        if not out_path:
+        if organize and not root:
+            messagebox.showerror("Error", "Choose the root folder that holds the day folders.")
+            return
+        if organize and raw_src and not os.path.isdir(raw_src):
+            messagebox.showerror("Error", "The Licel raw folder does not exist.")
+            return
+        if not organize and not out_path:
             messagebox.showerror("Error", "Please choose an output path.")
             return
+        # an output the page filled in follows the day; one the user chose stays
+        auto_out = organize and (not out_path or out_path == self._auto_out)
         try:
             float(self.delta_m.get())
             _parse_hhmm_text(self.start_time.get(), field_name="Start time")
@@ -843,9 +1101,20 @@ class Step1Page(ctk.CTkFrame):
         delta = float(self.delta_m.get())
 
         def worker():
+            nonlocal out_path
             try:
+                work = Path(folder)
+                if organize:
+                    dayd = self._organize_day(work, Path(root), self.date.get().strip(), raw_src, mode)
+                    work = dayd / "mpl"
+                    if auto_out:
+                        out_path = str(dayd / "out" / f"MPL-{dayd.name}.xlsx")
+                        self._safe(self._set_auto_out, out_path)
+                    self._safe(self.app_state.set_day_folder, str(dayd))
+                elif _HAS_DAYF and _dayf.day_of(work) is not None:
+                    self._safe(self.app_state.set_day_folder, str(_dayf.day_of(work)))
                 target_date, ordered = _s1_collect_actual_files(
-                    Path(folder), self.date.get().strip(), self.start_time.get().strip(),
+                    work, self.date.get().strip(), self.start_time.get().strip(),
                 )
                 stamps = [ts for ts, _ in ordered]
                 interval_min = _infer_interval_minutes(stamps)
@@ -1036,6 +1305,7 @@ class Step1Page(ctk.CTkFrame):
                     raw_perp_df = _raw_df(mpl_raw_perp)
 
                 outp = Path(out_path)
+                outp.parent.mkdir(parents=True, exist_ok=True)
                 with pd.ExcelWriter(outp, engine="openpyxl") as xw:
                     df.to_excel(xw, index=False, sheet_name="rmin-rmax")
                     copol_df.to_excel(xw, index=False, sheet_name="copol_nrb_norm")
@@ -2467,6 +2737,8 @@ class Step3Page(ctk.CTkFrame):
         self.depol_ice_thr = tk.StringVar(value="0.35")
         self.depol_confirm = tk.BooleanVar(value=False)
         self.depol_confirm_tol = tk.StringVar(value="300")
+        # two layer tops (ALT_lower_m / ALT_upper_m) + delta of each layer — new columns only
+        self.alt_two_layer = tk.BooleanVar(value=False)
 
         self._build_ui()
         app_state.register_cb(self._on_state_change)
@@ -2775,6 +3047,7 @@ class Step3Page(ctk.CTkFrame):
                 self.depol_confirm, side="left")
         ctk.CTkEntry(dp_row2, textvariable=self.depol_confirm_tol, width=60,
                      **theme.input_style()).pack(side="left", padx=(8, 4))
+        _add_cb(dp_row2, "Two layer tops + δ + layer names (S5)", self.alt_two_layer, side="left")
 
         # ── Same-method comparison against the MPL ─────────────────────────
         ctk.CTkLabel(
@@ -3044,6 +3317,9 @@ class Step3Page(ctk.CTkFrame):
                     if bool(self.depol_confirm.get()):
                         cmd += ["--depol_confirm",
                                 "--depol_confirm_tol_m", str(self.depol_confirm_tol.get())]
+                # two layer tops (the layer delta needs the depol file above)
+                if bool(self.alt_two_layer.get()):
+                    cmd.append("--two_layer")
                 # ── Signal quality: SNR-trusted-range cap (reads the NRB 'SNR' sheet) ──
                 if bool(self.snr_cap.get()):
                     cmd += ["--snr_cap", "--snr_sheet", "SNR",
@@ -3266,8 +3542,10 @@ class Step4Page(ctk.CTkFrame):
         self.rti_tickN_var = tk.StringVar(value="2")
         # RTI display starts at 120 m (real valid-NRB floor) — display crop only;
         # the workbook data is untouched. Applies to both Prototype and MPL RTI.
+        # Top at 15 km (team request 2026-11-03): the Mini-MPL book reaches 15.02 km and
+        # the prototype NRB 30 km. The auto run's picture archive uses these defaults too.
         self.rti_ymin_var = tk.StringVar(value="120")
-        self.rti_ymax_var = tk.StringVar(value="10000")
+        self.rti_ymax_var = tk.StringVar(value="15000")
         self.rti_ytick_var = tk.StringVar(value="1000")
         self.prof_xmin_var = tk.StringVar(value="0")
         self.prof_xmax_var = tk.StringVar(value="15000")
@@ -3275,9 +3553,10 @@ class Step4Page(ctk.CTkFrame):
         self.prof_ymax_var = tk.StringVar(value="1")
         self.prof_ytick_var = tk.StringVar(value="0.1")
         self.alt_tickN_var = tk.StringVar(value="2")
+        # 15 km like every other height axis (team request 2026-11-03)
         self.alt_ymin_var = tk.StringVar(value="120")
-        self.alt_ymax_var = tk.StringVar(value="5000")
-        self.alt_ytick_var = tk.StringVar(value="500")
+        self.alt_ymax_var = tk.StringVar(value="15000")
+        self.alt_ytick_var = tk.StringVar(value="1000")
         self.log_nrb_axis_var = tk.BooleanVar(value=False)
         self.log_base_var = tk.StringVar(value="10")
         # Titles hold the BASE name only; the date/time range is appended
@@ -3598,7 +3877,7 @@ class Step4Page(ctk.CTkFrame):
             **theme.secondary_button_style(height=36, font=theme.F_SMALL),
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         ctk.CTkButton(
-            body, text="Save all 4 (Proto RTI · MPL RTI · ALT compare · RTI pair)",
+            body, text="Save all 4 × ∥ + ⊥ (Proto RTI · MPL RTI · RTI lines · RTI pair) + ALT compare",
             command=self.save_all_figures,
             **theme.primary_button_style(height=36, font=theme.F_SMALL),
         ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
@@ -3633,8 +3912,9 @@ class Step4Page(ctk.CTkFrame):
 
         # Hint
         ctk.CTkLabel(
-            body, text=("Save ALL builds picture-<date>/ with 'result summary' (4 whole-day "
-                        "figures) + prototype/MPL/NRB sets for every profile time. "
+            body, text=("Save ALL builds picture-<date>/ with 'result summary' (Proto RTI, MPL RTI, "
+                        "RTI lines and RTI pair, each parallel + perpendicular, and the ALT compare) "
+                        "+ prototype/MPL/NRB sets for every profile time. "
                         "Pick size & DPI once. Golden-ratio presets in the size list."),
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=440, justify="left",
@@ -4157,9 +4437,11 @@ class Step4Page(ctk.CTkFrame):
                 self._mpl_mats["NRB parallel (real)"] = Zco_real
             Zcr = _load_mpl_sheet("MPL_crosspol_nrb")
             if Zcr is not None:
-                mx = float(np.nanmax(Zcr)) if np.any(np.isfinite(Zcr)) else np.nan
-                if np.isfinite(mx) and mx > 0:
-                    self._mpl_mats["NRB perpendicular"] = Zcr / mx   # ÷ own max
+                # Each profile ÷ its own max in the lower troposphere, as the prototype's
+                # NRB_cross_norm is: one max over the whole day is a cloud or far-range
+                # spike, and it left the boundary layer at ~0 on the 0-1 scale.
+                self._mpl_mats["NRB perpendicular"] = _norm_lower_troposphere(
+                    r if len(r) == Zcr.shape[0] else None, Zcr)
                 self._mpl_mats["NRB perpendicular (real)"] = Zcr     # physical
             # Raw co/cross counts (physical) — for the MPL figure set.
             Zrp = _load_mpl_sheet("MPL_copol_raw")
@@ -4547,6 +4829,15 @@ class Step4Page(ctk.CTkFrame):
                 t += ytick
         return ticks
 
+    def _prof_xlim(self, ax):
+        """Height axis of a saved per-time figure (prototype set, MPL set, NRB compare):
+        Prof xmin..xmax, 0-15 km by default — the window the live profile panel shows.
+        Without it the axis ran to the end of the data (30 km for the prototype)."""
+        xmin = _r4_float(self.prof_xmin_var.get())
+        xmax = _r4_float(self.prof_xmax_var.get())
+        if xmin is not None and xmax is not None and xmax > xmin:
+            ax.set_xlim(xmin, xmax)
+
     def _title_date_suffix(self):
         """'YYYY-MM-DD (HH:MM-HH:MM)' single day, else 'start -- end', from the
         loaded prototype timeline. Empty when nothing is loaded. When the
@@ -4640,6 +4931,17 @@ class Step4Page(ctk.CTkFrame):
 
     def _apply_profile_source(self, *_):
         self.refresh_all()
+
+    def _mpl_time_for(self, i):
+        """Time of the Mini MPL profile mapped to prototype slot i (the nearest one
+        within ±'Max Δt'), or None when no MPL profile is that close."""
+        mi = self.match_idx
+        if mi is None or self.t_mpl is None or i >= len(mi) or mi[i] is None:
+            return None
+        try:
+            return pd.Timestamp(self.t_mpl[mi[i]])
+        except Exception:
+            return None
 
     def _mpl_channel_on_proto(self, ch):
         """Resample an MPL channel matrix onto the prototype (r, t) grid."""
@@ -5417,21 +5719,45 @@ class Step4Page(ctk.CTkFrame):
             ax.legend()
         return None
 
-    def _render_rti_lines_panel(self, fig, ax):
+    def _denoise_matrix(self, Z):
+        """Every profile of Z through the FFT low-pass ALT uses (Z itself when
+        pbl_engine is missing) — the perpendicular counterpart of Z_proto_den."""
+        if Z is None or not _HAS_PBL_DENOISE or self.r_proto is None:
+            return Z
+        r = np.asarray(self.r_proto, float)
+        out = np.array(Z, float, copy=True)
+        for i in range(out.shape[1]):
+            try:
+                out[:, i], _ = _pbl_denoise(r, np.asarray(Z[:, i], float),
+                                            _PBL_FC, _PBL_ORDER, _PBL_PAD)
+            except Exception:
+                pass
+        return out
+
+    def _render_rti_lines_panel(self, fig, ax, channel=None):
         """5th summary figure — the RTI drawn as LINES instead of a heatmap:
         each time slot's NRB profile is a vertical curve anchored at its own
         timestamp on the x-axis, deflecting rightward by the (normalised) NRB
         amplitude. Prototype (denoised) in teal, the nearest-sample MiniMPL in
         red, with the gap between them shaded — a compact 'small-multiples'
-        comparison of every profile across the day."""
+        comparison of every profile across the day.
+
+        channel="NRB parallel" / "NRB perpendicular" draws that channel of BOTH
+        datasets (the summary saves one of each); None keeps the live view
+        (denoised parallel prototype vs the selected Mini MPL channel)."""
         import matplotlib.dates as mdates
         from matplotlib.lines import Line2D
-        Zp = self.Z_proto_den if self.Z_proto_den is not None \
-            else self._proto_mats.get("NRB parallel")
+        if channel is None:
+            Zp = self.Z_proto_den if self.Z_proto_den is not None \
+                else self._proto_mats.get("NRB parallel")
+            Zm = self.Z_mpl_on_proto
+        else:
+            Zp = (self.Z_proto_den if channel == "NRB parallel" and self.Z_proto_den is not None
+                  else self._denoise_matrix(self._proto_mats.get(channel)))
+            Zm = self._mpl_channel_on_proto(channel)
         if Zp is None or self.r_proto is None:
             ax.text(0.5, 0.5, "no data", ha="center", va="center", transform=ax.transAxes)
             return
-        Zm = self.Z_mpl_on_proto
         r = np.asarray(self.r_proto, float)          # metres — same Y axis as the other RTIs
         ts = [pd.Timestamp(t) if not pd.isna(t) else None for t in (self.t_proto or [])]
         xnum = np.array([mdates.date2num(t.to_pydatetime()) if t is not None else np.nan
@@ -5441,6 +5767,17 @@ class Step4Page(ctk.CTkFrame):
         # A full-amplitude (=1) profile deflects 0.8 of the slot spacing, so even the
         # widest near-field spike stops short of the next profile → no overlap.
         xscale = gap * 0.8
+        # Each profile is normalised by its max in the lower troposphere (0.15-6 km),
+        # so a brighter cirrus or far-range noise above 6 km reads 3-10x (10 Nov 2026:
+        # up to 10.6 on ⊥) and ran across many slots once the axis reached 15 km. The
+        # deflection is capped at the colour-bar top (vmax, 1 by default) — a flat
+        # full-width stretch here is the dark red of the heatmap RTI.
+        try:
+            vtop = float(self.vmax_var.get())
+        except Exception:
+            vtop = 1.0
+        if not (np.isfinite(vtop) and vtop > 0):
+            vtop = 1.0
         ymin = _r4_float(self.rti_ymin_var.get()); ymax = _r4_float(self.rti_ymax_var.get())
         y0, y1 = (ymin, ymax) if (ymin is not None and ymax is not None and ymax > ymin) \
             else (float(np.nanmin(r)), float(np.nanmax(r)))
@@ -5455,12 +5792,12 @@ class Step4Page(ctk.CTkFrame):
             if not mp.any():
                 continue
             ax.axvline(x0, color="#c9ced6", lw=0.5, zorder=1)
-            xp = x0 + xscale * np.clip(yp, 0.0, None)
+            xp = x0 + xscale * np.clip(yp / vtop, 0.0, 1.0)
             if Zm is not None and i < Zm.shape[1]:
                 ym = Zm[:, i].astype(float)
                 mm = np.isfinite(ym) & (r >= y0) & (r <= y1)
                 if mm.any():
-                    xm = x0 + xscale * np.clip(ym, 0.0, None)
+                    xm = x0 + xscale * np.clip(ym / vtop, 0.0, 1.0)
                     both = mp & mm
                     ax.fill_betweenx(r[both], xm[both], xp[both],
                                      color="#8a8f98", alpha=0.30, lw=0, zorder=2)
@@ -5486,7 +5823,8 @@ class Step4Page(ctk.CTkFrame):
         ax.set_xticks([xnum[i] for i in idxs])
         ax.set_xticklabels([labs[i] for i in idxs], rotation=30, ha="right")
         ax.set_xlabel(self.rti_xlabel_var.get())
-        ax.set_title(self._title_with_date("Prototype vs Mini MPL"), pad=8)
+        ax.set_title(self._title_with_date(
+            "Prototype vs Mini MPL" + (f" ({channel.split()[-1]})" if channel else "")), pad=8)
         ax.grid(True, axis="y", alpha=0.20)
         # Legend in the upper-left empty region (above the aerosol layer) with an
         # opaque box, so it never sits on top of the profile lines.
@@ -5529,11 +5867,19 @@ class Step4Page(ctk.CTkFrame):
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
+    # The whole-day summary is saved for both polarisation channels:
+    # (filename tag, word for the titles, matrix key in _proto_mats / _mpl_mats)
+    SUMMARY_CHANNELS = [("parallel", "parallel", "NRB parallel"),
+                        ("perpendicular", "perpendicular", "NRB perpendicular")]
+
     def save_all_figures(self, folder=None, size=None, announce=True):
-        """One round → 5 PNGs: Prototype RTI, Mini MPL RTI, ALT compare, the
-        side-by-side RTI pair, and the RTI-as-lines profile overlay (single
-        size/DPI prompt, one base name). When `folder` is given (batch mode) the
-        files land there as <date>_<suffix>, using `size` and no messagebox."""
+        """Whole-day summary for BOTH channels, parallel and perpendicular: the
+        Prototype RTI, the Mini MPL RTI, the side-by-side RTI pair and the
+        RTI-as-lines overlay of each (<suffix>_parallel / <suffix>_perpendicular),
+        plus the ALT compare once — the ALT does not depend on the channel. One
+        size/DPI prompt, one base name. When `folder` is given (batch mode) the
+        files land there as <date>_<suffix>, using `size` and no messagebox.
+        A channel a workbook does not carry is skipped and listed."""
         if self.Z_proto is None:
             if announce:
                 messagebox.showinfo("No data", "Load Prototype first.")
@@ -5553,68 +5899,96 @@ class Step4Page(ctk.CTkFrame):
                 defaultextension=ext,
                 filetypes=[("TIFF (CMYK)", "*.tif")] if ext == ".tif" else [("PNG", "*.png")],
                 initialfile=(f"{date_tag}{ext}" if date_tag else None),
-                title="Base name — 5 files saved with suffixes")
+                title="Base name — 9 files saved with suffixes (parallel + perpendicular)")
             if not base:
                 return
             stem = os.path.splitext(base)[0]
-        written = []
-        # 1-3: isolate each stacked panel and save
-        panels = [
-            ("prototype_rti", (True,  False, False, False, False, False, False)),
-            ("mpl_rti",       (False, True,  False, False, False, False, False)),
-            ("alt_compare",   (False, False, False, True,  False, False, False)),
-        ]
+        written: List[str] = []
+        missing: List[str] = []
         vars_ = (self.show_proto_var, self.show_mpl_var, self.show_profile_var,
                  self.show_alt_compare_var, self.show_cloud_panel_var,
                  self.show_rti_lines_var, self.show_snr_var)
-        saved = tuple(v.get() for v in vars_)
+        only = {"proto": (True, False, False, False, False, False, False),
+                "mpl":   (False, True, False, False, False, False, False),
+                "alt":   (False, False, False, True, False, False, False)}
+        saved_vis = tuple(v.get() for v in vars_)
+        saved_src = (self.proto_rti_source.get(), self.mpl_rti_source.get())
+        saved_titles = (self.title_rti_proto_var.get(), self.title_rti_mpl_var.get())
         orig = self.fig.get_size_inches()
-        try:
+
+        def panel(cfg, name):
+            """Show one stacked panel alone at the chosen size and save it."""
+            for v, val in zip(vars_, cfg):
+                v.set(val)
             self.fig.set_size_inches(w, h)
-            for suffix, cfg in panels:
-                for v, val in zip(vars_, cfg):
-                    v.set(val)
-                self.refresh_all()
-                with plt.rc_context(self._paper_rc()):
-                    fp = self._savefig(self.fig, f"{stem}_{suffix}{ext}", dpi)
-                written.append(fp)
+            self.refresh_all()
+            with plt.rc_context(self._paper_rc()):
+                written.append(self._savefig(self.fig, f"{stem}_{name}{ext}", dpi))
+
+        def wide(name, draw):
+            """A double-width figure (each panel keeps the chosen aspect)."""
+            with plt.rc_context(self._paper_rc()):
+                fig = plt.Figure(figsize=(w * 2, h))
+                draw(fig)
+                written.append(self._savefig(fig, f"{stem}_{name}{ext}", dpi))
+
+        try:
+            for tag, word, key in self.SUMMARY_CHANNELS:
+                has_p, has_m = key in self._proto_mats, key in self._mpl_mats
+                if not (has_p and has_m):
+                    missing.append(f"{word}: " + ", ".join(
+                        n for n, ok in (("prototype", has_p), ("Mini MPL", has_m)) if not ok))
+                if not (has_p or has_m):
+                    continue
+                # both datasets on this channel, as the two channel dropdowns would set them
+                if has_p:
+                    self.proto_rti_source.set(key); self.Z_proto = self._proto_mats[key]
+                if has_m:
+                    self.mpl_rti_source.set(key); self.Z_mpl = self._mpl_mats[key]
+                    self.align_and_refresh()             # Mini MPL resampled onto the prototype grid
+                self.title_rti_proto_var.set(f"{saved_titles[0]} ({word})".strip())
+                self.title_rti_mpl_var.set(f"{saved_titles[1]} ({word})".strip())
+                if has_p:
+                    panel(only["proto"], f"prototype_rti_{tag}")
+                if has_m:
+                    panel(only["mpl"], f"mpl_rti_{tag}")
+                if has_p and has_m:
+                    def pair(fig):
+                        ax1 = fig.add_subplot(121); ax2 = fig.add_subplot(122)
+                        fig.subplots_adjust(wspace=0.14, left=0.06, right=0.96)
+                        self._render_rti_panel(fig, ax1, self.Z_mpl_on_proto,
+                                               self.title_rti_mpl_var.get(), "mpl")
+                        self._render_rti_panel(fig, ax2, self.Z_proto,
+                                               self.title_rti_proto_var.get(), "proto")
+
+                    def lines(fig, key=key):
+                        ax = fig.add_subplot(111)
+                        fig.subplots_adjust(left=0.06, right=0.98, bottom=0.16, top=0.92)
+                        self._render_rti_lines_panel(fig, ax, channel=key)
+                    wide(f"rti_pair_{tag}", pair)
+                    wide(f"rti_lines_{tag}", lines)
+            panel(only["alt"], "alt_compare")
         except Exception as e:
             messagebox.showerror("Error", str(e))
         finally:
-            for v, val in zip(vars_, saved):
+            for v, val in zip(vars_, saved_vis):
                 v.set(val)
+            self.title_rti_proto_var.set(saved_titles[0]); self.title_rti_mpl_var.set(saved_titles[1])
+            self.proto_rti_source.set(saved_src[0]); self.mpl_rti_source.set(saved_src[1])
+            if self._proto_mats:
+                self.Z_proto = self._proto_mats.get(saved_src[0], self.Z_proto)
+            if self._mpl_mats:
+                self.Z_mpl = self._mpl_mats.get(saved_src[1], self.Z_mpl)
             self.fig.set_size_inches(orig)
-            self.refresh_all()
+            self.align_and_refresh()
             self.canvas.draw_idle()
-        # 4: side-by-side RTI pair — DOUBLE the width so EACH panel keeps the
-        #    chosen (golden) aspect; extra wspace stops the colorbar/label overlap.
-        try:
-            with plt.rc_context(self._paper_rc()):
-                fig = plt.Figure(figsize=(w * 2, h))
-                ax1 = fig.add_subplot(121); ax2 = fig.add_subplot(122)
-                fig.subplots_adjust(wspace=0.14, left=0.06, right=0.96)
-                self._render_rti_panel(fig, ax1, self.Z_mpl_on_proto,
-                                       self.title_rti_mpl_var.get(), "mpl")
-                self._render_rti_panel(fig, ax2, self.Z_proto,
-                                       self.title_rti_proto_var.get(), "proto")
-                fp = self._savefig(fig, f"{stem}_rti_pair{ext}", dpi)
-            written.append(fp)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-        # 5: RTI-as-lines — stacked vertical NRB profiles at each timestamp
-        #    (Prototype denoised vs nearest-sample MiniMPL). Wide like the pair.
-        try:
-            with plt.rc_context(self._paper_rc()):
-                fig = plt.Figure(figsize=(w * 2, h))
-                ax = fig.add_subplot(111)
-                fig.subplots_adjust(left=0.06, right=0.98, bottom=0.16, top=0.92)
-                self._render_rti_lines_panel(fig, ax)
-                fp = self._savefig(fig, f"{stem}_rti_lines{ext}", dpi)
-            written.append(fp)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
+        if missing:
+            self._log("summary: no " + "; ".join(missing) + " channel in the workbook — skipped")
         if written and announce:
-            messagebox.showinfo(f"Saved {len(written)} images", "\n".join(written))
+            messagebox.showinfo(f"Saved {len(written)} images",
+                                "\n".join(written)
+                                + ("\n\nSkipped (channel not in the workbook): " + "; ".join(missing)
+                                   if missing else ""))
         return written
 
     def save_profile_png(self):
@@ -5679,6 +6053,15 @@ class Step4Page(ctk.CTkFrame):
             if announce:
                 messagebox.showinfo("No selection", "Select at least one time.")
             return
+        # MPL figures only for the times the Mini MPL is mapped to (its nearest
+        # profile within ±Max Δt): a prototype time with no MPL profile gets none.
+        sel = [i for i in sel if self._mpl_time_for(i) is not None]
+        if not sel:
+            if announce:
+                messagebox.showinfo("No Mini MPL profile",
+                                    "No Mini MPL profile is mapped to the selected time(s) "
+                                    f"(within ±{self.max_dt_min_var.get()} min).")
+            return 0
         if folder is None:
             folder = filedialog.askdirectory(title="Folder to save MPL figures")
             if not folder:
@@ -5702,6 +6085,9 @@ class Step4Page(ctk.CTkFrame):
                     if getattr(self, "proto_date", None) is not None else "")
         _times = [self.t_labels_hhmm[i] for i in sel if i < len(self.t_labels_hhmm)]
         tt = _times[0] if len(_times) == 1 else (f"{_times[0]}-{_times[-1]}" if _times else "")
+        # the MPL's own time of each mapped profile, shown beside the prototype time
+        _mt = [f"{self._mpl_time_for(i):%H:%M}" for i in sel]
+        tt += " · MPL " + (_mt[0] if len(_mt) == 1 else f"{_mt[0]}-{_mt[-1]}")
         saved = (self.profile_source.get(), self.profile_channels.get(), self.mpl_rti_source.get())
         r = self.r_proto
         n = 0
@@ -5725,7 +6111,7 @@ class Step4Page(ctk.CTkFrame):
                         y = Z[:, idx]; m = np.isfinite(y)
                         if m.any():
                             ax.plot(r[m], y[m], lw=1.6,
-                                    label=f"{lbl} {self.t_labels_hhmm[idx]}")
+                                    label=f"{lbl} {self._mpl_time_for(idx):%H:%M}")
                 ax.set_xlabel(self.prof_xlabel_var.get())
                 # Raw channels are the MPL photon count rate (counts/us); the NRB
                 # channels are the normalised 0-1 backscatter.
@@ -5736,6 +6122,7 @@ class Step4Page(ctk.CTkFrame):
                 if ax.has_data():
                     ax.legend()
                 ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+                self._prof_xlim(ax)
                 if "raw" not in ch_key:   # NRB is normalised — hard 0-1
                     ax.set_ylim(0, 1)
                 self._savefig(fig, Path(folder) / f"MPL_{tag}_{tlabel}{ext}", dpi)
@@ -5805,6 +6192,7 @@ class Step4Page(ctk.CTkFrame):
             if ax.has_data():
                 ax.legend()
             ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+            self._prof_xlim(ax)
             if norm:   # normalised NRB — hard 0-1
                 ax.set_ylim(0, 1)
             self._savefig(fig, Path(folder) / fname, dpi)
@@ -5874,6 +6262,10 @@ class Step4Page(ctk.CTkFrame):
                 for idx in sel:
                     if idx >= len(self.t_labels_hhmm):
                         continue
+                    # a comparison needs the Mini MPL profile mapped to this time
+                    mt = self._mpl_time_for(idx)
+                    if mt is None:
+                        continue
                     thm = self.t_labels_hhmm[idx]
                     fig = plt.Figure(figsize=(w, h), facecolor=theme.CARD_BG)
                     ax = fig.add_subplot(111)
@@ -5885,16 +6277,18 @@ class Step4Page(ctk.CTkFrame):
                     if mpl_Z is not None and idx < mpl_Z.shape[1]:
                         y = mpl_Z[:, idx]; m = np.isfinite(y)
                         if m.any():
-                            ax.plot(r[m], y[m], label=f"Mini MPL {thm}", **self._line_style("mpl"))
+                            ax.plot(r[m], y[m], label=f"Mini MPL {mt:%H:%M}", **self._line_style("mpl"))
                     ax.set_xlabel(self.prof_xlabel_var.get())
                     ax.set_ylabel(self.prof_ylabel_var.get())
                     ax.set_title(
-                        f"Prototype{den_tag} vs Mini MPL · NRB {chan} · {date_str} ({thm})".strip(),
+                        f"Prototype{den_tag} vs Mini MPL · NRB {chan} · {date_str} "
+                        f"({thm} · MPL {mt:%H:%M})".strip(),
                         pad=10)
                     ax.grid(True, alpha=0.25)
                     if ax.has_data():
                         ax.legend()
                     ax.xaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.0f}"))
+                    self._prof_xlim(ax)
                     ax.set_ylim(0, 1)   # NRB is normalised — hard 0-1 (far-range
                     #                     R^2 background would otherwise exceed 1)
                     tl = thm.replace(":", "").replace(" ", "_").replace("-", "")
@@ -5914,10 +6308,10 @@ class Step4Page(ctk.CTkFrame):
         """One button → a full dated picture archive on disk:
 
             picture-<date>/
-              result summary <date>/   4 whole-day figures (Save all 4)
+              result summary <date>/   whole-day figures, parallel + perpendicular (Save all 4)
               prototype set/           per-profile-time prototype signals
-              MPL set/                 per-profile-time MPL figures
-              NRB compare/             per-profile-time Prototype vs MPL
+              MPL set/                 per-profile-time MPL figures (times the MPL is mapped to)
+              NRB compare/             per-profile-time Prototype vs MPL (same times)
 
         Asks ONCE for a parent folder + size/DPI. The result-summary set is the
         whole-day overview (selection-independent → saved once). The three profile
@@ -5935,8 +6329,23 @@ class Step4Page(ctk.CTkFrame):
         dlg = FigsizeDialog(self.winfo_toplevel())
         if dlg.result is None:
             return
-        size = dlg.result
         root = Path(parent) / f"picture-{date_tag}"
+        counts = self.save_archive(root, dlg.result)
+        n_unmatched = counts.pop("times without MPL", 0)
+        lines = [f"{name}: {c} figures"
+                 + ("  (skipped — data not loaded)" if not c and name != "result summary" else "")
+                 for name, c in counts.items()]
+        if n_unmatched:
+            lines.append(f"{n_unmatched} prototype time(s) have no Mini MPL profile within "
+                         f"±{self.max_dt_min_var.get()} min — no MPL / compare figure for them")
+        self._log(f"Saved full picture archive -> {root}")
+        messagebox.showinfo("Saved all", f"Saved to:\n{root}\n\n" + "\n".join(lines))
+
+    def save_archive(self, root, size) -> Dict[str, int]:
+        """What Save ALL writes, without its dialogs: the result summary and the three
+        per-time sets into *root*, at size = (w, h, dpi). Returns figures per set."""
+        root = Path(root)
+        date_tag = self._date_tag_for_filename() or "unknown-date"
         summary  = root / f"result summary {date_tag}"
         proto_dir = root / "prototype set"
         mpl_dir   = root / "MPL set"
@@ -5967,11 +6376,10 @@ class Step4Page(ctk.CTkFrame):
             for i in saved_sel:
                 self.time_list.selection_set(i)
             self.refresh_all()
-        lines = [f"{name}: {c} figures"
-                 + ("  (skipped — data not loaded)" if not c and name != "result summary" else "")
-                 for name, c in counts.items()]
-        self._log(f"Saved full picture archive -> {root}")
-        messagebox.showinfo("Saved all", f"Saved to:\n{root}\n\n" + "\n".join(lines))
+        # prototype times no Mini MPL profile is mapped to: no MPL / compare figure for them
+        counts["times without MPL"] = sum(self._mpl_time_for(i) is None
+                                          for i in range(len(self.t_labels_hhmm)))
+        return counts
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -5997,9 +6405,12 @@ class Step5Page(ctk.CTkFrame):
         self.out_path   = tk.StringVar()
         self.method     = tk.StringVar(value="Fernald 1984")
         self.r_ref_m    = tk.DoubleVar(value=5000.0)
-        self.sa_sr      = tk.DoubleVar(value=50.0)
+        # measured on the Mini-MPL + AERONET (fernald_engine.SA_MEASURED_BY_MONTH); set from the NRB
+        # file's month when an NRB workbook is chosen
+        self.sa_sr      = tk.DoubleVar(value=_SA_DEFAULT)
         # δ-driven lidar ratio: use depol δ_v to pick a height-resolved S_a(R)
-        # instead of the single constant above (sa_sr becomes the fallback).
+        # instead of the single constant above (sa_sr becomes the fallback). Off by default:
+        # its bands read the uncalibrated δ_v and give 50-55 sr against 77-82 sr measured.
         self.use_delta_sa = tk.BooleanVar(value=False)
         self.delta_file   = tk.StringVar(value="")
         self.atm_mode   = tk.StringVar(value="US Standard Atm")
@@ -6176,7 +6587,9 @@ class Step5Page(ctk.CTkFrame):
         ctk.CTkLabel(
             body,
             text="R_ref: altitude where aerosol ≈ 0 (typically 4000–8000 m for nighttime TR40).  "
-                 "S_a [sr] @ 532 nm: urban 50–80, marine ~25, biomass smoke 70–100.",
+                 "S_a [sr] @ 532 nm measured at Chiang Mai (Mini-MPL + AERONET, well-mixed 13-17 h): "
+                 "Jan 65, Feb 71, Mar 61, Nov 62; other months 66 (set from the NRB file's month). Profiles with a cloud "
+                 "below R_ref or a long signal gap are left out (sheet Fernald_status).",
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=480, justify="left",
         ).grid(row=3, column=0, sticky="w", pady=(0, 8))
@@ -6508,14 +6921,20 @@ class Step5Page(ctk.CTkFrame):
         if not self.nrb_path.get().strip() and self.app_state.step2_output:
             self.nrb_path.set(self.app_state.step2_output)
             self._refresh_sheets()
+            self._sa_from_name(self.app_state.step2_output)
             if not self.out_path.get().strip():
                 self.out_path.set(self._suggest_out_path(self.app_state.step2_output))
-        # Auto-chain: Depolarization (Step 3) workbook → δ source for S_a, and
-        # turn the δ-driven S_a on by default once δ becomes available.
+        # Auto-chain: Depolarization (Step 3) workbook → δ source for S_a. The δ-driven S_a stays
+        # off unless ticked (its bands disagree with the measured lidar ratio).
         dep = getattr(self.app_state, "depol_output", None)
         if dep and not self.delta_file.get().strip():
             self.delta_file.set(dep)
-            self.use_delta_sa.set(True)
+
+    def _sa_from_name(self, path: str):
+        """Set S_a to the measured value for the month in an NRB-<YYYY-MM-DD> file name."""
+        m = re.search(r"(\d{4})-(\d{2})-\d{2}", Path(path).name)
+        if m:
+            self.sa_sr.set(_sa_for_month(int(m.group(2))))
 
     @staticmethod
     def _suggest_out_path(nrb_path: str) -> str:
@@ -6533,6 +6952,7 @@ class Step5Page(ctk.CTkFrame):
         if p:
             self.nrb_path.set(p)
             self._refresh_sheets()
+            self._sa_from_name(p)
             if not self.out_path.get().strip():
                 self.out_path.set(self._suggest_out_path(p))
 
@@ -6680,13 +7100,14 @@ class Step5Page(ctk.CTkFrame):
                         res["lidar_ratio"].to_excel(xw, index=False, sheet_name="Fernald_lidar_ratio")
                     if "mass_aer" in res:
                         res["mass_aer"].to_excel(xw, index=False, sheet_name="Fernald_mass_aer")
+                    if "status" in res:
+                        res["status"].to_excel(xw, index=False, sheet_name="Fernald_status")
                     if df_aer_cmp is not None:
                         df_aer_cmp.to_excel(xw, index=False, sheet_name="AERONET_comparison")
 
                 aod_df = res["AOD"]
-                meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
                 aod_vals = aod_df[[c for c in aod_df.columns
-                                   if c not in meta]].to_numpy(float).flatten()
+                                   if c not in _AOD_META]].to_numpy(float).flatten()
                 aod_mean = float(np.nanmean(aod_vals)) if aod_vals.size else float("nan")
 
                 self._res = res
@@ -6697,6 +7118,12 @@ class Step5Page(ctk.CTkFrame):
                     mass_peak = float(np.nanmax(res["mass_aer"].iloc[:, 1:].to_numpy(float)))
                     msg += f" · σ_ext={sig_ext:.1f} m²/g · peak mass={mass_peak:.1f} µg/m³"
                 self._safe(self._log, msg)
+                st = res.get("status")
+                if st is not None and len(st):
+                    c = st["status"].value_counts()
+                    self._safe(self._log, f"Profiles: {int(c.get('ok', 0))} used · {int(c.get('cloud', 0))} cloud "
+                               f"below R_ref · {int(c.get('low_signal', 0)) + int(c.get('no_signal', 0))} low signal "
+                               f"(left out, sheet Fernald_status) · {int((st['gap_filled_bins'] > 0).sum())} with short gaps filled")
                 self._safe(self._log, f"[OK] Saved: {Path(out).resolve()}")
                 self._safe(self.progress.set, 100.0); self._safe(self.pb.set, 1.0)
                 self._safe(self.status.set, "Done", "ok")
@@ -6787,8 +7214,7 @@ class Step5Page(ctk.CTkFrame):
 
     def _plot_aod(self):
         aod_df = self._res["AOD"]
-        meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
-        cols = [c for c in aod_df.columns if c not in meta]
+        cols = [c for c in aod_df.columns if c not in _AOD_META]
         labels = [self._col_label(c) for c in cols]
         vals = aod_df[cols].to_numpy(float).flatten()
         x = np.arange(len(vals))
@@ -6933,6 +7359,14 @@ class Step6Page(ctk.CTkFrame):
         # only) to 0.0144 (all Raman). Our receiver has a 1 nm filter -> 0.0042.
         self.delta_mol_mode = tk.StringVar(value="Filter 1 nm (0.0042)")
         self.delta_mol    = tk.DoubleVar(value=0.0042)
+        # Cross-calibration of delta on the co-located Mini-MPL (aerosol_typing.K_DEFAULT) -> the
+        # Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class sheets; empty or 0 = off
+        try:
+            import aerosol_typing as _at_mod
+            _k_default = _at_mod.K_DEFAULT
+        except Exception:
+            _k_default = 0.0
+        self.delta_cal_K  = tk.StringVar(value=f"{_k_default:g}")
         self.cal_rmin_m   = tk.DoubleVar(value=4500.0)
         self.cal_rmax_m   = tk.DoubleVar(value=5500.0)
         self.snr_min      = tk.DoubleVar(value=3.0)   # mask δ where cross SNR below this
@@ -7023,7 +7457,8 @@ class Step6Page(ctk.CTkFrame):
             self.channel_mode.set("2-PMT file (par+perp)")
             self._on_channel_mode_change()
             if not self.out_path.get().strip():
-                self.out_path.set(str(Path(folder) / "Depol-output.xlsx"))
+                self.out_path.set(str(_dayf.default_output(folder, "NRB", "Depol-output.xlsx")
+                                      if _HAS_DAYF else Path(folder) / "Depol-output.xlsx"))
 
     # ── Backend missing fallback ───────────────────────────────────────────
     def _build_missing_view(self):
@@ -7428,7 +7863,8 @@ class Step6Page(ctk.CTkFrame):
                      text_color=theme.TEXT_SECONDARY).pack(side="left", padx=(10, 6))
         ctk.CTkEntry(fg, textvariable=self.fallback_gain_perp, width=60, **theme.input_style()).pack(side="left")
         ctk.CTkLabel(fg, text="MHz/mV (used only when a night has < 2 clean glue fits, e.g. a cloudy night; "
-                              "blank = off. C01 3.75 m at HV 750 V: 87 / 96; C02 30 m: ~90 / 97)",
+                              "blank = off. 3.75 m at HV 750 V: 87 / 96; 30 m: 90 / 97 — Auto detect "
+                              "picks the pair for the bin width)",
                      font=theme.F_TINY, text_color=theme.TEXT_MUTED).pack(side="left", padx=(8, 0))
         cb(f, "Analog saturation: use photon where the analog clipped (Licel overflow flag) "
               "or is recovering behind an overloading cloud",
@@ -7536,6 +7972,16 @@ class Step6Page(ctk.CTkFrame):
         f = frame(cols=2)
         FieldRow(f, "cal R_min (m)", self.cal_rmin_m).grid(row=0, column=0, sticky="ew", padx=(0, 6))
         FieldRow(f, "cal R_max (m)", self.cal_rmax_m).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        f = frame()
+        ctk.CTkLabel(f, text="δ cross-cal K far field (× δ, vs Mini-MPL):", font=theme.F_SMALL,
+                     text_color=theme.TEXT_SECONDARY).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkEntry(f, textvariable=self.delta_cal_K, width=90, **theme.input_style()).grid(row=0, column=1, sticky="w")
+        note("K = δ_MPL / δ_TR40 measured on the co-located Mini-MPL (far field 3.36, Nov 2026 nights). Below "
+             "900 m a K(z) table applies (1.41 at 180 m): the near-field pulse makes the raw δ read high there "
+             "(tools/alt_lab/nearfield_check.py). It adds the sheets Depol_delta_v_cal, R_att, Depol_delta_p and "
+             "Aerosol_class (two-axis typing: δp × R_att, see the Particle type page). Existing sheets are "
+             "unchanged. Empty or 0 = off. Re-measure K after any receiver change (e.g. the 0.2 nm filter).",
+             pady=(0, 8))
         note("δ_mol is set by the receiver's interference filter, not by the laser: the first "
              "rotational-Raman lines lie 0.338 nm (N₂) / 0.407 nm (O₂) from 532 nm and are 75 % "
              "depolarized, so a wider filter raises δ_mol. Computed here and checked against "
@@ -7547,6 +7993,14 @@ class Step6Page(ctk.CTkFrame):
 
         self._update_corr_ui()
         return card
+
+    def _delta_cal_k_value(self) -> float:
+        """The K field as a number; empty / invalid / <= 0 -> 0.0 (typing sheets off)."""
+        try:
+            k = float(str(self.delta_cal_K.get()).strip() or 0)
+        except (ValueError, tk.TclError):
+            return 0.0
+        return k if k > 0 else 0.0
 
     def _pick_into(self, var, title, filetypes):
         p = filedialog.askopenfilename(title=title, filetypes=filetypes + [("All", "*.*")])
@@ -7619,8 +8073,27 @@ class Step6Page(ctk.CTkFrame):
                       f"[{votes}/{len(infos)} votes] -> {int(round(3840.0/bw)) if has_pre else 0} bins")
             self.apply_preset("Licel pretrigger 1024" if has_pre
                               else "Legacy no pretrigger")
+            self._fallback_gain_for_bin(bw)
         except Exception as e:
             messagebox.showerror("Auto detect failed", str(e))
+
+    def _fallback_gain_for_bin(self, bw: float):
+        """The glue gain a cloudy night falls back to is measured per bin width (Raw QC's
+        REF_GAIN: 87 / 96 at 3.75 m, 90 / 97 at 30 m). Switch to the detected width's pair
+        unless the operator typed their own numbers."""
+        if not _HAS_RAWQC:
+            return
+        refs = _rq.REF_GAIN
+        pair = (self.fallback_gain_par.get().strip(), self.fallback_gain_perp.get().strip())
+        known = {(f"{g['par']:g}", f"{g['perp']:g}") for g in refs.values()}
+        width = min(refs, key=lambda w: abs(w - bw))
+        if pair not in known or abs(width - bw) > 0.5:
+            return
+        g = refs[width]
+        if pair != (f"{g['par']:g}", f"{g['perp']:g}"):
+            self.fallback_gain_par.set(f"{g['par']:g}")
+            self.fallback_gain_perp.set(f"{g['perp']:g}")
+            self._log(f"Fallback glue gain set for {width:g} m bins: ∥ {g['par']:g} / ⊥ {g['perp']:g} MHz/mV")
 
     @staticmethod
     def _range_axis_for(path: Path, pretrigger_bins: int, dr_m: float = 3.75,
@@ -7813,7 +8286,9 @@ class Step6Page(ctk.CTkFrame):
         if sync_out and not self.cross_folder.get().strip():
             self.cross_folder.set(picked)
         if sync_out and not self.out_path.get().strip():
-            self.out_path.set(str(out_dir / "Depol-output.xlsx"))
+            # inside a day folder: <day>/out/NRB-<date>.xlsx, the name the other steps expect
+            self.out_path.set(str(_dayf.default_output(picked, "NRB", "Depol-output.xlsx")
+                                  if _HAS_DAYF else out_dir / "Depol-output.xlsx"))
 
     def _pick_folder(self, var, sync_out=False):
         p = filedialog.askdirectory(title="Select folder")
@@ -7962,8 +8437,15 @@ class Step6Page(ctk.CTkFrame):
                 ov_arr = ap_co_arr = ap_cr_arr = None
                 try:
                     pairs0 = _depol_resolve(Path(co), Path(cross), pattern=pat)
-                    if pairs0:
-                        _, first_co, first_cr, _ = pairs0[0]
+                    first_co = pairs0[0][1] if pairs0 else None
+                    if first_co is None and (dual or single is not None):
+                        # 2-PMT / single-channel input has no co/cross pairs to resolve (one
+                        # folder of raw files), so O(R) and A(R) were silently never built. The
+                        # range axis only needs one file of the instrument: same grid for all.
+                        src = Path(cross if single == "perp" else co)
+                        cand = [src] if src.is_file() else _depol_glob(src, pat)
+                        first_co = cand[0] if cand else None
+                    if first_co is not None:
                         r_axis = self._range_axis_for(
                             first_co, pbins, dr_m=raw_p["dr_m"],
                             first_signal_range_m=raw_p["first_signal_range_m"],
@@ -8040,6 +8522,7 @@ class Step6Page(ctk.CTkFrame):
                     day_glue_from_night_gain=bool(self.day_night_gain.get()),
                     single_channel=single,
                     dual_channel_file=dual,
+                    delta_cal_K=self._delta_cal_k_value(),
                     # Full raw-processing parameters (forwarded to build_single_profile
                     # via nrb_kwargs) so Step 3 runs standalone without Step 2.
                     dr_m=raw_p["dr_m"],
@@ -8541,7 +9024,7 @@ class Step7Page(ctk.CTkFrame):
     that the prototype reproduces a known-good instrument well enough to be
     trusted on its own, and to say which acquisition configuration does it
     better. Everything is computed on real range with the pre-trigger already
-    removed, inside the boundary layer (default 300-5000 m).
+    removed, inside the boundary layer (default 150-5000 m: from full overlap up).
     """
 
     def __init__(self, master, app_state: AppState):
@@ -8558,7 +9041,7 @@ class Step7Page(ctk.CTkFrame):
         self.case2_enable = tk.BooleanVar(value=True)
 
         self.out_path = tk.StringVar(value="")
-        self.rmin_m = tk.DoubleVar(value=300.0)
+        self.rmin_m = tk.DoubleVar(value=NRB_MIN_RANGE_M)   # the profile start (full overlap)
         self.rmax_m = tk.DoubleVar(value=5000.0)
         self.snr_min = tk.DoubleVar(value=3.0)
         self.time_filter = tk.StringVar(value="night")
@@ -9269,7 +9752,7 @@ class Step7Page(ctk.CTkFrame):
         try:
             y0, y1 = (float(v) for v in str(first["Window (m)"]).split("-"))
         except Exception:
-            y0, y1 = 300.0, 5000.0
+            y0, y1 = NRB_MIN_RANGE_M, 5000.0
 
         sel_keys = {(ci, name) for ci, name, _t in self._selected()}
         for ci_ax, (ax, res) in enumerate(zip(axes, self._results)):
@@ -9611,10 +10094,15 @@ class RawQCPage(ctk.CTkFrame):
         self.plan_hv_perp = tk.StringVar(value="750")   # perpendicular (PMT 2 / TR1)
         self.plan_alt = tk.StringVar(value="15")
         self.out_path = tk.StringVar()
+        self.conditions = tk.StringVar()     # the report's Testing Conditions (blank = date · case · plan)
         self.view = tk.StringVar(value=self.VIEWS[0])
         self.progress = tk.DoubleVar(value=0.0)
         self._df: Optional[pd.DataFrame] = None
         self._summary: Optional[pd.DataFrame] = None
+        self._report_path: Optional[str] = None
+        self._auto_folder = ""   # values the page filled in itself, so a hand-chosen one is kept
+        self._auto_out = ""
+        app_state.register_cb(self._on_state)
 
         if not _HAS_RAWQC:
             self.grid_columnconfigure(0, weight=1)
@@ -9640,7 +10128,11 @@ class RawQCPage(ctk.CTkFrame):
         paned.grid(row=1, column=0, sticky="nsew")
         left_pane = tk.Frame(paned, bg=theme.APP_BG, bd=0, highlightthickness=0)
         left_pane.grid_columnconfigure(0, weight=1); left_pane.grid_rowconfigure(0, weight=1)
-        paned.add(left_pane, minsize=360, width=470, stretch="always")
+        try:   # a plain tk pane is sized in screen pixels: follow the display scaling like the CTk widgets
+            s = ctk.ScalingTracker.get_widget_scaling(self)
+        except Exception:
+            s = 1.0
+        paned.add(left_pane, minsize=int(360 * s), width=int(470 * s), stretch="always")
         left = ctk.CTkScrollableFrame(left_pane, fg_color="transparent")
         left.grid(row=0, column=0, sticky="nsew")
         left.grid_columnconfigure(0, weight=1)
@@ -9656,12 +10148,12 @@ class RawQCPage(ctk.CTkFrame):
         self._build_result_card(right_pane).grid(row=0, column=0, sticky="nsew")
 
     def _label(self, parent, text, row, pady=(0, 0)):
-        ctk.CTkLabel(parent, text=text, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
-                     anchor="w").grid(row=row, column=0, sticky="w", pady=pady)
+        _autowrap(ctk.CTkLabel(parent, text=text, font=theme.F_SMALL, text_color=theme.TEXT_SECONDARY,
+                               anchor="w", justify="left")).grid(row=row, column=0, sticky="ew", pady=pady)
 
     def _note(self, parent, text, row, pady=(4, 0)):
-        ctk.CTkLabel(parent, text=text, font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
-                     justify="left", wraplength=420).grid(row=row, column=0, sticky="w", pady=pady)
+        _autowrap(ctk.CTkLabel(parent, text=text, font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
+                               justify="left", wraplength=420)).grid(row=row, column=0, sticky="ew", pady=pady)
 
     def _build_io_card(self, parent) -> "Card":
         card = Card(parent, title="Raw data & plan", icon="🩺")
@@ -9691,8 +10183,14 @@ class RawQCPage(ctk.CTkFrame):
         self._note(body, "The header of every file is compared with this plan (criterion A2); "
                          "A1 needs ≥ 95 % of the planned shots.", 5)
 
-        self._label(body, "Check sheet (.xlsx) — blank = RawQC-<date>.xlsx in the raw folder", 6, pady=(10, 0))
-        r2 = ctk.CTkFrame(body, fg_color="transparent"); r2.grid(row=7, column=0, sticky="ew", pady=(2, 0))
+        self._label(body, "Testing conditions for the report (optional — blank = date · case · plan)", 6,
+                    pady=(10, 0))
+        ctk.CTkEntry(body, textvariable=self.conditions, **theme.input_style()).grid(
+            row=7, column=0, sticky="ew", pady=(2, 0))
+
+        self._label(body, "Check sheet (.xlsx) — blank = RawQC-<date>.xlsx in the day's out/ "
+                          "(or the raw folder)", 8, pady=(10, 0))
+        r2 = ctk.CTkFrame(body, fg_color="transparent"); r2.grid(row=9, column=0, sticky="ew", pady=(2, 0))
         r2.grid_columnconfigure(0, weight=1)
         ctk.CTkEntry(r2, textvariable=self.out_path, **theme.input_style()).grid(row=0, column=0, sticky="ew", padx=(0, 8))
         ctk.CTkButton(r2, text="Save As…", width=90, command=self._pick_output,
@@ -9700,7 +10198,11 @@ class RawQCPage(ctk.CTkFrame):
         self._note(body, "Criteria, limits, reasons and references are on the sheet 'เกณฑ์ (Criteria)'. "
                          "Night = 19:00–05:30; SNR per 30 m; files under 1500 shots only count for A1. "
                          "Nothing is removed here — Step 3 attaches the verdicts to its QC sheet and "
-                         "Validation can drop profiles that FAIL chosen criteria.", 8, pady=(8, 0))
+                         "Validation can drop profiles that FAIL chosen criteria.", 10, pady=(8, 0))
+        self._note(body, "The experiment report DCT-04-Log-<date>.xlsx (summary + per-file log) is saved "
+                         "beside the check sheet. What you type into its yellow cells, a corrected HV, the "
+                         "block descriptions and your notes are kept when Raw QC runs again (the previous "
+                         "copy goes to _backup/).", 11, pady=(4, 0))
         return card
 
     def _build_run_card(self, parent) -> "Card":
@@ -9718,6 +10220,8 @@ class RawQCPage(ctk.CTkFrame):
         self.status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ctk.CTkButton(body, text="Open check sheet", command=self._open_sheet,
                       **theme.ghost_button_style(width=150, height=30)).grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ctk.CTkButton(body, text="Open report", command=self._open_report,
+                      **theme.ghost_button_style(width=150, height=30)).grid(row=3, column=0, sticky="w", pady=(4, 0))
         return card
 
     def _build_result_card(self, parent) -> "Card":
@@ -9839,6 +10343,12 @@ class RawQCPage(ctk.CTkFrame):
     def _safe(self, fn, *a, **kw): self.after(0, lambda: fn(*a, **kw))
     def _safe_log(self, msg): self._safe(self._log, msg)
 
+    def _set_outputs(self, out: str, report: Optional[str], auto: bool):
+        self.out_path.set(out)
+        self._auto_out = out if auto else ""
+        if report:
+            self._report_path = report
+
     def _apply_preset(self, name):
         p = self.PRESETS.get(name)
         if not p:
@@ -9868,6 +10378,27 @@ class RawQCPage(ctk.CTkFrame):
         else:
             messagebox.showinfo("Open", "Run Raw QC first — no check sheet yet.")
 
+    def _open_report(self):
+        p = self._report_path
+        if p and os.path.exists(p):
+            try:
+                os.startfile(p)  # type: ignore[attr-defined]
+            except Exception as e:
+                messagebox.showerror("Open", str(e))
+        else:
+            messagebox.showinfo("Open", "Run Raw QC first — no report yet.")
+
+    def _on_state(self):
+        """Step 1 has set up a day folder: offer its raw/ as the input."""
+        d = getattr(self.app_state, "day_folder", None)
+        if not d:
+            return
+        raw = Path(d) / "raw"
+        cur = self.folder.get().strip()
+        if raw.is_dir() and (not cur or cur == self._auto_folder) and cur != str(raw):
+            self.folder.set(str(raw))
+            self._auto_folder = str(raw)
+
     # ── Run ────────────────────────────────────────────────────────────────
     def run(self):
         folder = self.folder.get().strip()
@@ -9881,6 +10412,9 @@ class RawQCPage(ctk.CTkFrame):
             messagebox.showerror("Error", "Plan values must be numbers."); return
         name = self.case_name.get().strip() or "Case"
         out_typed = self.out_path.get().strip()
+        if out_typed and out_typed == self._auto_out:
+            out_typed = ""          # the last run's default: follow the folder chosen now
+        conditions = self.conditions.get().strip()
 
         self.run_btn.configure(state="disabled")
         self.pb.configure(mode="indeterminate"); self.pb.start()
@@ -9893,10 +10427,16 @@ class RawQCPage(ctk.CTkFrame):
             try:
                 D = _rq.check_folder(Path(folder), plan=plan)
                 if D is None or not len(D):
-                    raise ValueError("No readable Licel raw file in this folder.")
+                    in_day = _HAS_DAYF and Path(folder).name == "raw" and _dayf.day_of(folder) is not None
+                    raise ValueError("No readable Licel raw file in this folder."
+                                     + (" Copy the day's Licel files into it, or give Step 1 the Licel "
+                                        "folder to sort (Day folder card)." if in_day else ""))
                 t0 = pd.to_datetime(D["time"]).dropna()
                 date = t0.min().strftime("%Y-%m-%d") if len(t0) else ""
-                out = out_typed or str(Path(folder) / f"RawQC-{date or 'case'}.xlsx")
+                # inside a day folder the products go to its out/, next to the other steps'
+                out_dir = _dayf.out_dir_for(folder) if _HAS_DAYF else Path(folder)
+                out = out_typed or str(out_dir / f"RawQC-{date or 'case'}.xlsx")
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
                 summ = _rq.summarize(D)
                 sc = _rq.score(summ)
                 try:
@@ -9906,8 +10446,22 @@ class RawQCPage(ctk.CTkFrame):
                     self._safe_log(f"[OK] Check sheet: {Path(out).resolve()}")
                 except PermissionError:
                     self._safe_log(f"[WARN] {out} is open in Excel — close it and run again to save the sheet.")
+                report = None
+                if _HAS_ELS:
+                    rep = Path(out).parent / f"DCT-04-Log-{date or 'case'}.xlsx"
+                    try:
+                        report = str(_els.write_report(
+                            folder, rep, D, conditions=conditions,
+                            conditions_auto=_els.conditions_text(t0.min() if len(t0) else None, name, plan),
+                            presets=self.PRESETS, summary=summ, score=sc))
+                        self._safe_log(f"[OK] Report: {Path(report).resolve()}")
+                    except PermissionError:
+                        self._safe_log(f"[WARN] {rep.name} is open in Excel — close it and run again "
+                                       "to save the report.")
+                    except Exception as e:
+                        self._safe_log(f"[WARN] report not written: {e}")
                 self._df, self._summary = D, summ
-                self._safe(self.out_path.set, out)
+                self._safe(self._set_outputs, out, report, not out_typed)
                 self._safe(self._report, D, summ, sc)
                 self._safe(self.app_state.set_rawqc, out, D, folder)
                 self._safe(self.status.set, f"Done — {sc['passed']} / {sc['total']} passed", "ok")
@@ -10267,8 +10821,20 @@ class App(ctk.CTk):
         self.pages["step5"] = Step5Page(self.content, self.app_state)
         self.pages["step6"] = Step6Page(self.content, self.app_state)
         self.pages["step7"] = Step7Page(self.content, self.app_state)
+        if _HAS_AUTORUN:
+            self.pages["autorun"] = _AutoRunPage(self.content, self.app_state)
+        if _HAS_PTYPE:
+            self.pages["ptype"] = _ParticleTypePage(self.content, self.app_state)
 
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.show_step("step1")
+
+    def _on_close(self):
+        """Closing while an auto run is going asks first (and stops it)."""
+        page = self.pages.get("autorun")
+        if page is not None and not page.confirm_close():
+            return
+        self.destroy()
 
     @staticmethod
     def _desc_for(step_id: str) -> str:
@@ -10281,6 +10847,8 @@ class App(ctk.CTk):
             "step4": "Display / Visualize — RTI, profile comparison, ALT overlay.",
             "step5": "Fernald/Klett inversion — aerosol backscatter, extinction, AOD.",
             "step6": "Depolarization ratio + aerosol typing from parallel / perpendicular .dat files.",
+            "autorun": "Fetch new files and run every changed day through all steps, unattended.",
+            "ptype": "TR40 two-axis aerosol classes and Mini-MPL particle classes against time and height.",
         }.get(step_id, "")
 
     def show_step(self, step_id: str):
@@ -10293,6 +10861,9 @@ class App(ctk.CTk):
         self.pages[step_id].grid(row=0, column=0, sticky="nsew")
         self._current_page = step_id
         self.sidebar.set_active(step_id)
+        on_show = getattr(self.pages[step_id], "on_show", None)
+        if callable(on_show):
+            on_show()
 
 
 def main():

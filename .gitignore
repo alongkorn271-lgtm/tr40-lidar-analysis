@@ -47,6 +47,11 @@ _*.csv
 Licel_TCPIP_Python/
 # Large input data (AERONET / Mini-MPL raw) — not source code, fetch separately
 MPL data/
+MPL file/
 
 # ─── Logs ─────────────────────────────────────────────────────────────────
 *.log
+
+# ─── Automation: local settings hold the share links — never commit ───────
+auto_config.local.json
+_auto/

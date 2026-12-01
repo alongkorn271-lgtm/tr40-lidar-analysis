@@ -13,9 +13,10 @@ Comparison window
 Work is done on **real range with the pre-trigger already removed** — the
 ``Range(m)`` axis the NRB/depol workbooks carry (3.75 m .. or 30 m ..), NOT bin
 indices, which differ 8x between a 3.75 m and a 30 m acquisition for the same
-distance. The default window is 300 m (above the incomplete-overlap near field)
-to 5000 m (above that is no longer boundary layer, and the Mini-MPL's own SNR
-rarely reaches past ~4 km anyway).
+distance. The default window starts where every profile starts, 150 m, where the
+geometric overlap reaches 0.99 (overlap_function.py), and ends at 5000 m (above
+that is no longer boundary layer, and the Mini-MPL's own SNR rarely reaches past
+~4 km anyway).
 
 Metrics (Matthias et al. 2004; Boeckmann et al. 2004; Wandinger et al. 2016)
 ----------------------------------------------------------------------------
@@ -42,8 +43,14 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-# Default comparison window, in real range (pre-trigger already removed).
-COMPARE_RMIN_M = 300.0
+try:                                   # where every product starts (full overlap)
+    from overlap_function import DEFAULT_MIN_RANGE_M as _PROFILE_START_M
+except Exception:                       # keep the engine importable on its own
+    _PROFILE_START_M = 150.0
+
+# Default comparison window, in real range (pre-trigger already removed). It
+# starts with the profiles themselves, so no bin the prototype measured is left out.
+COMPARE_RMIN_M = float(_PROFILE_START_M)
 COMPARE_RMAX_M = 5000.0
 # Minimum SNR for a bin to take part, applied to BOTH instruments when each has
 # an SNR profile available.
@@ -76,7 +83,7 @@ TOLERANCE_BANDS_PCT = (10.0, 20.0)
 # instrument (km, 30 m grid) -- the same axis as ours. Every MPL cloud within
 # CLOUD_TIME_WINDOW_MIN of the prototype time counts: the matched 5-min MPL
 # profile and its two neighbours. The Licel file time is the END of the
-# acquisition (header start/stop; 2401 shots at 10 Hz = 4 min before it), and
+# acquisition (header start/stop; 2401 shots at 20 Hz = 2 min before it), and
 # matching MPL at the file time gave the best shape agreement (lag 0 vs -5/-10/
 # -15 min on 2026-09-08/09/14/15). A +-10 min window pulled in a 210 m cloud
 # that reached the site 10 min after the 2026-09-09 00:15 profile, which is flat
@@ -86,6 +93,11 @@ CLOUD_TIME_WINDOW_MIN = 5.0
 CLOUD_BASE_MARGIN_M = 150.0
 # Fewer compared bins than this (= 300 m on the 30 m grid) -> not a valid profile.
 MIN_COMPARE_BINS = 10
+# Smallest Mini-MPL depolarization that counts as a measurement. By day (and in some night
+# profiles) the MPL writes ~1e-7, and dividing by it gave relative differences of millions
+# of percent (2026-09-17, 2026-09-23). A real volume δ never falls below the molecular
+# value (~0.004 at 532 nm), so anything under 0.001 is a placeholder, not a δ.
+MPL_DELTA_MIN = 0.001
 # Layer height. The Mini-MPL's own "pbls" is not the same quantity as ours: on a
 # cloudy night its detector sits on the cloud (2026-09-14: 18 of 24 profiles
 # within 300 m of the cloud base), and comparing our mixing-layer top against it
@@ -93,6 +105,11 @@ MIN_COMPARE_BINS = 10
 # comparison runs OUR method on BOTH datasets, on the MPL grid and with the same
 # smoothing, and reports the Mini-MPL's own value separately: on 2026-09-15 the
 # same-method difference is 210 m while the two definitions differ by 1199 m.
+# The layer search starts at 300 m, above the 150 m profile start on purpose: the
+# Mini-MPL co NRB dips at 240-330 m (13-15 % below its 450-1500 m level on both
+# nights checked, 2026-09-22/23 and 09-24), and searched from 150 m the gradient
+# takes the fall into that dip for a layer top (MPL layer moved to 180-390 m on 8
+# of 37 profiles, ours on none).
 LAYER_SMOOTH_M = 150.0
 LAYER_MIN_RANGE_M = 300.0
 
@@ -693,7 +710,8 @@ def run_validation(
         if proto["depol"] and mpl["depol"] and p_ts in proto["depol"] and m_ts in mpl["depol"]:
             p_dep = resample_to_grid(proto["depol_range_m"], proto["depol"][p_ts], r_grid)
             m_dep = mpl_depol_to_delta(mpl["depol"][m_ts])
-            dm = in_window & (r_grid < top_m) & np.isfinite(p_dep) & np.isfinite(m_dep) & (m_dep > 0)
+            dm = (in_window & (r_grid < top_m) & np.isfinite(p_dep) & np.isfinite(m_dep)
+                  & (m_dep >= MPL_DELTA_MIN))
             if dm.sum() >= 3:
                 dep_proto_cols[name] = np.where(dm, p_dep, np.nan)
                 dep_mpl_cols[name] = np.where(dm, m_dep, np.nan)

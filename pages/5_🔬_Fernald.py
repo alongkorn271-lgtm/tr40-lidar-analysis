@@ -13,7 +13,7 @@ import streamlit as st
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from fernald_engine import compute_fernald_from_nrb_df  # noqa: E402
+from fernald_engine import AOD_META_COLUMNS, compute_fernald_from_nrb_df  # noqa: E402
 
 
 st.set_page_config(page_title="Step 5 · Fernald", page_icon="🔬", layout="wide")
@@ -103,8 +103,7 @@ if "step5_res" in st.session_state:
     df_beta = res["beta_aer"]
     df_aod = res["AOD"]
 
-    meta = {"R_ref_m", "lidar_ratio_aer_sr", "method"}
-    ts_cols = [c for c in df_aod.columns if c not in meta]
+    ts_cols = [c for c in df_aod.columns if c not in AOD_META_COLUMNS]
     aod_vals = df_aod[ts_cols].to_numpy(float).flatten()
 
     c1, c2, c3 = st.columns(3)

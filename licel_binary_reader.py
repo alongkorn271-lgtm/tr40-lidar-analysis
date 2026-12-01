@@ -390,9 +390,11 @@ def raw_file_to_array(rf: LicelRawFile, *,
         sig_meta = meta_by_dev[sig_dev]
         scale = (_analog_scale_mv_per_count(sig_meta) if kind == "analog"
                  else _PHOTON_RANGE_CONST / sig_meta.binwidth_m)
+        n_sq = 0                                   # bins the squared dataset actually covers
         if sq_dev is not None:
             vals = scale_stderr(rf.raw[sq_dev], sig_meta, scale)
             out[:vals.size] = vals[:nbins]
+            n_sq = min(vals.size, nbins)
 
         # Poisson shot-noise fallback for the PHOTON channel when the hardware
         # squared data is unusable. At high shot counts the squared sum overflows
@@ -407,6 +409,11 @@ def raw_file_to_array(rf: LicelRawFile, *,
             sig = acc / n * scale
             peak = float(np.nanmax(sig)) if np.any(np.isfinite(sig)) else 0.0
             strong = sig > 0.5 * peak if peak > 0 else np.zeros(sig.size, bool)
+            # Only bins the squared dataset covers can testify: past its end the column is
+            # zero padding (30 m files carry 511 squared bins for 1128 signal bins), and by
+            # day, when the sky background makes every bin "strong", that padding pulled
+            # the median to 0 and a corrupt stderr went through unrepaired.
+            strong[n_sq:] = False
             # A physically valid stderr is always << signal at strong-signal bins;
             # stderr >= signal there means the squared data is corrupt.
             broken = (pois_mode == "always") or (sq_dev is None) or (

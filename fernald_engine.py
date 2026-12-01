@@ -25,7 +25,7 @@ Collis R.T.H., Russell P.B. (1976) in Meteorological Monographs 15(37).
 """
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -151,6 +151,32 @@ LIDAR_RATIO_BANDS = [
     (0.20, 0.35, 48.0),   # dust / coarse non-spherical (lower S_a)
     # δ >= 0.35 → ice / cloud (not aerosol) → caller's default_sa
 ]
+
+
+# Measured 532 nm aerosol lidar ratio for Chiang Mai: Mini-MPL co-pol + 2 cross NRB inverted with Fernald from
+# 5 km and constrained to the AERONET AOD (tools/alt_lab/mpl_lidar_ratio.py), WELL-MIXED CASES ONLY: 13-17 h
+# local (tools/alt_lab/sa_well_mixed.py, since 2026-12-01).
+# Why the afternoon: the solve holds the extinction below the first MPL bin (120 m) at the first-bin value.
+# Haze trapped below it by the night/morning stable layer is seen by AERONET but not by the lidar, so the
+# solved S_a swings with the boundary layer, not with the aerosol:
+# - 7-10 h: 87-107 sr; 10-13 h: ~80; 13-17 h: 55-77; 17-19 h: 67-94 (the evening stable layer);
+# - the pattern holds in every month and at every AOD level, while the Angstrom exponent stays at 1.6-1.7.
+# Afternoon medians: Jan 65 (829 solutions), Feb 71 (320), Mar 61 (123), Nov 2026 62 (285); all months 66.
+# The all-day medians were 77 / 80 / 82 / 75 sr, pulled up by the mornings. April has 5 points, so it is not used.
+# The delta-band lookup above gave 50-55 sr from the uncalibrated TR40 delta_v.
+# Re-measure each month as AERONET data arrive (the wet season May-Oct is not measured yet).
+SA_MEASURED_BY_MONTH = {1: 65.0, 2: 71.0, 3: 61.0, 11: 62.0}
+SA_DEFAULT_SR = 66.0
+
+
+def describe_lidar_ratio_table() -> str:
+    names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return ", ".join(f"{names[m - 1]} {v:g}" for m, v in sorted(SA_MEASURED_BY_MONTH.items()))
+
+
+def lidar_ratio_for_month(month: int) -> float:
+    """Aerosol lidar ratio S_a [sr] for a calendar month: the measured monthly median, else SA_DEFAULT_SR."""
+    return float(SA_MEASURED_BY_MONTH.get(int(month), SA_DEFAULT_SR))
 
 
 def lidar_ratio_from_delta(delta_v, default_sa: float = 50.0, bands=LIDAR_RATIO_BANDS):
@@ -288,6 +314,73 @@ def klett_inversion(
 # Batch processor — daily NRB profile DataFrame
 # ---------------------------------------------------------------------------
 
+# Columns of the one-row AOD table that describe the run rather than hold a profile's AOD;
+# readers drop these and treat every other column as a profile time.
+AOD_META_COLUMNS = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
+
+# Profile screening before the inversion (since 2026-12-01, Nov 2026: 634 profiles):
+# - a cloud below the reference (layer_classifier.detect_clouds, the ALT step's detector; it agrees with
+#   the Mini-MPL cloud flag on 78 % of profiles) makes the aerosol S_a run through the cloud: all 22
+#   profiles with AOD > 1 had one, and 70 of the 91 with AOD ~ 0. Those profiles are left out (NaN,
+#   status "cloud"), as in a cloud-screened AOD.
+# - a non-positive / masked bin between the profile start and the reference zeroes beta_total there and
+#   every bin below it (a single noise bin near 4.5 km gave AOD 0). Gaps up to GAP_FILL_MAX_M are filled
+#   log-linearly; a longer gap (e.g. the lowest 1 km masked by day) leaves the profile out ("low_signal").
+# - after the inversion, extinction >= ALPHA_CLOUD_PER_M (2 km^-1, smoothed over 60 m) is a cloud the jump
+#   test missed: 9 of the 13 Nov profiles where the Mini-MPL saw such a cloud, no false hit. Heavy burning-
+#   season smoke reaches ~1-1.5 km^-1, so the limit is kept above it (re-check in March).
+GAP_FILL_MAX_M = 150.0
+PROFILE_START_M = 150.0      # TR40 profiles start here (nrb_engine.DEFAULT_MIN_RANGE_M)
+ALPHA_CLOUD_PER_M = 2.0e-3
+ALPHA_SMOOTH_M = 60.0
+
+
+def _cloud_base_below(R: np.ndarray, S: np.ndarray, r_top: float) -> float:
+    """Lowest cloud base (m) below r_top, or NaN (layer_classifier's detector, on the NRB itself)."""
+    try:
+        import layer_classifier as _lc
+    except ImportError:
+        return float("nan")
+    try:
+        cl = _lc.detect_clouds(R, np.where(np.isfinite(S), S, 0.0), None, max_range_m=float(r_top))
+    except Exception:
+        return float("nan")
+    bases = [c["base_m"] for c in cl if c.get("base_m") is not None and c["base_m"] < r_top]
+    return float(min(bases)) if bases else float("nan")
+
+
+def _fill_short_gaps(R: np.ndarray, S: np.ndarray, valid: np.ndarray, lo_m: float, hi_m: float,
+                     max_gap_m: float):
+    """Fill runs of invalid bins inside [lo_m, hi_m] that are at most max_gap_m long, log-linearly
+    between the valid neighbours. Returns (S filled, n bins filled, longest gap left in m)."""
+    S = S.copy()
+    idx = np.where((R >= lo_m) & (R <= hi_m))[0]
+    if idx.size == 0:
+        return S, 0, 0.0
+    v = valid[idx]
+    n_filled, longest = 0, 0.0
+    k = 0
+    while k < idx.size:
+        if v[k]:
+            k += 1
+            continue
+        j = k
+        while j < idx.size and not v[j]:
+            j += 1
+        a, b = idx[k], idx[j - 1]                       # gap = bins a..b
+        length = float(R[b] - R[a] + (R[1] - R[0]))
+        left, right = a - 1, b + 1
+        if (length <= max_gap_m and left >= 0 and right < R.size
+                and valid[left] and valid[right]):
+            t = (R[a:b + 1] - R[left]) / (R[right] - R[left])
+            S[a:b + 1] = np.exp(np.log(S[left]) + t * (np.log(S[right]) - np.log(S[left])))
+            n_filled += b - a + 1
+        else:
+            longest = max(longest, length)
+        k = j
+    return S, n_filled, longest
+
+
 def compute_fernald_from_nrb_df(
     df_nrb: pd.DataFrame,
     R_ref_m: float = 5000.0,
@@ -297,6 +390,7 @@ def compute_fernald_from_nrb_df(
     P_Pa_scalar: Optional[float] = None,
     sigma_ext_m2_per_g: Optional[float] = None,
     df_delta: Optional[pd.DataFrame] = None,
+    screen_profiles: bool = True,
 ) -> Dict[str, pd.DataFrame]:
     """
     Run Fernald / Klett inversion on every profile column of an NRB DataFrame.
@@ -315,13 +409,17 @@ def compute_fernald_from_nrb_df(
     sigma_ext_m2_per_g : if given (>0), also compute mass concentration profile
                       [µg m⁻³] = α_aer / σ_ext.  See SIGMA_EXT_PRESETS for
                       typical values per particle type.
+    screen_profiles : leave out profiles with a cloud below the reference or a signal gap longer than
+                      GAP_FILL_MAX_M (NaN), fill shorter gaps (default True; False = the old behaviour).
 
     Returns
     -------
     dict with DataFrames:
       "beta_aer"  : Range(m) + timestamp columns — aerosol backscatter [m^-1 sr^-1]
       "alpha_aer" : Range(m) + timestamp columns — aerosol extinction  [m^-1]
-      "AOD"       : 1-row DataFrame — per-timestamp column-integrated AOD
+      "AOD"       : 1-row DataFrame — per-timestamp column-integrated AOD (NaN = screened out)
+      "status"    : one row per profile — status (ok / cloud / low_signal / no_signal),
+                    cloud_base_m, R_ref_used_m, gap_filled_bins, gap_left_m
       "mass_aer"  : (only when sigma_ext_m2_per_g is given) Range(m) +
                     timestamp columns — aerosol mass concentration [µg m⁻³]
     """
@@ -358,6 +456,7 @@ def compute_fernald_from_nrb_df(
     sa_cols:        Dict = {}   # S_a(R) actually used per column
 
     ref_snapped = {}   # col -> effective R_ref actually used (when snapped)
+    status_rows: List[Dict] = []   # per profile: ok / cloud / low_signal / no_signal
     for col in ts_cols:
         S = df_nrb[col].to_numpy(float)
         # Zero-fill non-positive / non-finite bins before inversion
@@ -382,7 +481,39 @@ def compute_fernald_from_nrb_df(
                 alpha_aer_cols[col] = np.full_like(R, np.nan)
                 aod_vals[col]       = np.nan
                 sa_cols[col]        = np.broadcast_to(float(lidar_ratio_aer), R.shape).astype(float)
+                status_rows.append({"Time": col, "status": "no_signal", "cloud_base_m": np.nan,
+                                    "R_ref_used_m": np.nan, "gap_filled_bins": 0, "gap_left_m": np.nan})
                 continue
+        # Screening (see GAP_FILL_MAX_M): no cloud below the reference, no long signal gap.
+        status, cloud_base, n_fill, gap_left = "ok", float("nan"), 0, 0.0
+        if screen_profiles:
+            cloud_base = _cloud_base_below(R, S, R_ref_eff)
+            if np.isfinite(cloud_base):
+                status = "cloud"
+            else:
+                above = np.where(valid_S & (R >= PROFILE_START_M) & (R <= R_ref_eff))[0]
+                if not above.size:
+                    gap_left = float(R_ref_eff - PROFILE_START_M)
+                else:
+                    # gaps inside [first valid bin, R_ref]; a missing start longer than the fill limit
+                    # (the lowest part of the profile masked) also leaves the profile out
+                    S_fill, n_fill, gap_left = _fill_short_gaps(R, np.where(valid_S, S, np.nan), valid_S,
+                                                                float(R[above[0]]), R_ref_eff, GAP_FILL_MAX_M)
+                    lead = float(R[above[0]] - PROFILE_START_M)
+                    if lead > GAP_FILL_MAX_M:
+                        gap_left = max(gap_left, lead)
+                    S_in = np.where(np.isfinite(S_fill) & (S_fill > 0), S_fill, 0.0)
+                if gap_left > 0:
+                    status = "low_signal"
+        status_rows.append({"Time": col, "status": status, "cloud_base_m": cloud_base,
+                            "R_ref_used_m": R_ref_eff, "gap_filled_bins": int(n_fill),
+                            "gap_left_m": gap_left if status == "low_signal" else 0.0})
+        if status != "ok":
+            beta_aer_cols[col]  = np.full_like(R, np.nan)
+            alpha_aer_cols[col] = np.full_like(R, np.nan)
+            aod_vals[col]       = np.nan
+            sa_cols[col]        = np.broadcast_to(float(lidar_ratio_aer), R.shape).astype(float)
+            continue
         # S_a: height-resolved from δ when available for this column, else scalar.
         sa_use = float(lidar_ratio_aer)
         dcol = delta_map.get(str(col))
@@ -415,6 +546,17 @@ def compute_fernald_from_nrb_df(
             aa  = np.full_like(R, np.nan)
             aod = np.nan
 
+        # A cloud the jump test missed (inside haze, gradual base): extinction that no aerosol reaches.
+        if screen_profiles and np.isfinite(aa).any():
+            n_s = max(1, int(round(ALPHA_SMOOTH_M / float(np.nanmedian(np.diff(R))))))
+            a_s = pd.Series(aa).rolling(n_s, center=True, min_periods=1).mean().to_numpy()
+            hit = np.where((a_s >= ALPHA_CLOUD_PER_M) & (R >= PROFILE_START_M) & (R <= R_ref_eff))[0]
+            if hit.size:
+                status_rows[-1].update(status="cloud", cloud_base_m=float(R[hit[0]]))
+                ba = np.full_like(R, np.nan)
+                aa = np.full_like(R, np.nan)
+                aod = np.nan
+
         beta_aer_cols[col]  = ba
         alpha_aer_cols[col] = aa
         aod_vals[col]       = aod
@@ -437,7 +579,7 @@ def compute_fernald_from_nrb_df(
     }])
 
     out = {"beta_aer": df_beta, "alpha_aer": df_alpha, "AOD": df_aod,
-           "lidar_ratio": _frame(sa_cols)}
+           "lidar_ratio": _frame(sa_cols), "status": pd.DataFrame(status_rows)}
 
     if sigma_ext_m2_per_g is not None and float(sigma_ext_m2_per_g) > 0:
         mass_cols = {col: compute_mass_concentration(arr, sigma_ext_m2_per_g)
