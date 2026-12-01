@@ -376,6 +376,9 @@ def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", 
     sd = state_dir(cfg)
     ledger = read_ledger(sd)
     skip = set(cfg.get("skip_days", []))
+    # TR40 test days (e.g. the 25-27 Nov 2026 afterpulse test): no TR40 fetch and no run, but the
+    # Mini-MPL is fetched as on any other day (the data team wants every day's .nc)
+    test = set(cfg.get("test_days", []))
     global _TMP
     _TMP = sd / "tmp"
     _TMP.mkdir(parents=True, exist_ok=True)
@@ -387,8 +390,10 @@ def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", 
             continue
         tell(source, 0, 0)
         try:
-            if source == "mpl" and not cfg.get("mpl_all_days"):
-                # the Mini-MPL is only the comparison: fetch it for days the TR40 measured
+            if source == "mpl" and not cfg.get("mpl_all_days", True):
+                # Default (since 2026-12-01): the Mini-MPL .nc of EVERY day goes into the normal day folder
+                # <month>/<day>/mpl, also days the TR40 did not fire (the data team wants every day's .nc;
+                # those days are fetched, not run). "mpl_all_days": false = only days with TR40 raw.
                 raw_days |= raw_days_here(cfg, first, last)
                 if not raw_days:
                     say(f"mpl: no TR40 raw file on {first}..{last} — no Mini-MPL needed")
@@ -405,6 +410,8 @@ def fetch(cfg: Dict, *, first: date, last: date, only: Iterable[str] = ("tr40", 
         todo, n_conflict, n_known = [], 0, 0
         for it in items:
             if it.day in skip:               # days kept elsewhere (e.g. the hand-processed campaign)
+                continue
+            if source == "tr40" and it.day in test:
                 continue
             dst = day_folder.day_path(root, it.day, cfg.get("month_folders")) / it.kind / it.name
             if (it.source, it.key) in ledger:

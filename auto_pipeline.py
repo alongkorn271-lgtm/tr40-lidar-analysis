@@ -18,7 +18,10 @@ Each step group runs in its own Python process with a time limit, through the sa
 GUI runs; pop-up messages go to the log instead of the screen. Results: <day>/out/AUTO-<day>.md
 and README.md + runs.csv at the top of the root. The run's own records (state.json, runs.csv,
 logs/<run>/, fetched.csv, block copies) live in "state_dir" (default <root>/_auto), so a shared
-results folder holds results only. "skip_days" are never fetched or run.
+results folder holds results only. "skip_days" are never fetched or run; "test_days" (TR40 tests) are
+not run and get no TR40 fetch, but their Mini-MPL is fetched. The Mini-MPL .nc of every day is fetched
+into the normal day folder (<month>/<day>/mpl), also days without TR40; those days are not run (fetch
+only). "mpl_all_days": false limits the Mini-MPL to days with TR40 raw.
 
 With "publish_dir" in the config (a folder the OneDrive client syncs), every day this pipeline ran
 is copied to <publish_dir>/<month>/<day>/ ("publish_parts", default out + pic; "publish_month_style"
@@ -73,6 +76,18 @@ ALT_TWO_LAYER = False
 # Depolarization cross-calibration K (config "delta_cal_K"); None = the Depol page default
 # (aerosol_typing.K_DEFAULT), 0 = typing sheets off. Set once per process like AFTERPULSE.
 DELTA_CAL_K: Optional[float] = None
+# Step 5 Fernald aerosol lidar ratio (config "fernald_lidar_ratio"): "monthly" (default) = the measured
+# Mini-MPL + AERONET value for the day's month (fernald_engine.lidar_ratio_for_month), or a number in sr.
+# "fernald_delta_sa": true turns the delta-band S_a(R) back on (default off). Set once per process.
+FERNALD_SA = "monthly"
+FERNALD_DELTA_SA = False
+
+
+def fernald_sa(day: str) -> float:
+    if str(FERNALD_SA).strip().lower() in ("", "monthly"):
+        from fernald_engine import lidar_ratio_for_month
+        return lidar_ratio_for_month(int(day[5:7]))
+    return float(FERNALD_SA)
 
 
 def dpath(root: Path, day: str) -> Path:
@@ -277,6 +292,10 @@ def worker(mode: str, root: Path, day: str, *, block: Optional[str], suffix: str
 
     def setup_fernald(p):
         p._sync_from_state()
+        p.sa_sr.set(fernald_sa(day))
+        p.use_delta_sa.set(bool(FERNALD_DELTA_SA))
+        print(f"   Fernald: S_a {fernald_sa(day):g} sr ({'monthly measured' if str(FERNALD_SA).lower() in ('', 'monthly') else 'config'})"
+              + (", delta-band S_a(R) on" if FERNALD_DELTA_SA else ""), flush=True)
         return p.run
 
     def setup_validation(p):
@@ -372,7 +391,8 @@ def run_worker(mode: str, root: Path, day: str, logdir: Path, *, block: str = ""
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", mode, f"--root={root}", f"--day={day}",
            f"--suffix={suffix}", f"--block={block}", f"--plan={json.dumps(plan or {})}", f"--case={case}",
            f"--layout={LAYOUT or ''}", f"--afterpulse={json.dumps(AFTERPULSE or {})}", f"--alt_two_layer={int(bool(ALT_TWO_LAYER))}",
-           f"--delta_cal_k={'' if DELTA_CAL_K is None else DELTA_CAL_K}"]
+           f"--delta_cal_k={'' if DELTA_CAL_K is None else DELTA_CAL_K}",
+           f"--fernald_sa={FERNALD_SA}", f"--fernald_delta_sa={int(bool(FERNALD_DELTA_SA))}"]
     log = logdir / f"{day}{suffix}_{mode}.log"
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     t0 = time.time()
@@ -468,7 +488,10 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
                                               for k, f in sorted(AFTERPULSE.items())) if AFTERPULSE else "ปิด"),
          "- ALT สองชั้น (ALT_lower_m / ALT_upper_m + δ ของแต่ละชั้น): " + ("เปิด" if ALT_TWO_LAYER else "ปิด"),
          "- คาลิเบรต δ กับ Mini-MPL + จำแนกชนิด (ชีต Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class): K = "
-         + ("ค่าเริ่มต้นของหน้า Depolarization" if DELTA_CAL_K is None else ("ปิด" if DELTA_CAL_K <= 0 else f"{DELTA_CAL_K:g}")), ""]
+         + ("ค่าเริ่มต้นของหน้า Depolarization" if DELTA_CAL_K is None else ("ปิด" if DELTA_CAL_K <= 0 else f"{DELTA_CAL_K:g}")),
+         f"- Fernald lidar ratio S_a = {fernald_sa(day):g} sr ("
+         + ("ค่าที่วัดจาก Mini-MPL + AERONET ของเดือนนี้" if str(FERNALD_SA).lower() in ("", "monthly") else "ค่าจาก config")
+         + (", S_a ตาม δ เปิด" if FERNALD_DELTA_SA else "") + ")", ""]
     if rec.get("warnings"):
         L += ["## ⚠ ต้องดู", *[f"- {w}" for w in rec["warnings"]], ""]
     for blk in rec["blocks"]:
@@ -785,14 +808,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--afterpulse", default="{}")
     ap.add_argument("--alt_two_layer", type=int, default=0)
     ap.add_argument("--delta_cal_k", default="")
+    ap.add_argument("--fernald_sa", default="monthly")
+    ap.add_argument("--fernald_delta_sa", type=int, default=0)
     a = ap.parse_args(argv)
-    global LAYOUT, AFTERPULSE, ALT_TWO_LAYER, DELTA_CAL_K
+    global LAYOUT, AFTERPULSE, ALT_TWO_LAYER, DELTA_CAL_K, FERNALD_SA, FERNALD_DELTA_SA
 
     if a.worker:
         LAYOUT = a.layout or None
         AFTERPULSE = json.loads(a.afterpulse or "{}")
         ALT_TWO_LAYER = bool(a.alt_two_layer)
         DELTA_CAL_K = float(a.delta_cal_k) if str(a.delta_cal_k).strip() else None
+        FERNALD_SA = a.fernald_sa or "monthly"
+        FERNALD_DELTA_SA = bool(a.fernald_delta_sa)
         return worker(a.worker, Path(a.root), a.day[0] if isinstance(a.day, list) else a.day,
                       block=a.block, suffix=a.suffix, plan=json.loads(a.plan), case=a.case)
 
@@ -805,6 +832,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                   for k, v in (cfg.get("afterpulse") or {}).items() if k in ("par", "perp") and v}
     ALT_TWO_LAYER = bool(cfg.get("alt_two_layer", False))
     DELTA_CAL_K = float(cfg["delta_cal_K"]) if cfg.get("delta_cal_K") not in (None, "") else None
+    FERNALD_SA = str(cfg.get("fernald_lidar_ratio", "monthly") or "monthly")
+    if FERNALD_SA.lower() != "monthly":
+        float(FERNALD_SA)                       # a bad value stops the run here, not in every worker
+    FERNALD_DELTA_SA = bool(cfg.get("fernald_delta_sa", False))
     root = Path(cfg["root"])
     today = date.today()
     if a.day:
@@ -834,6 +865,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         say(f"   ALT two layer tops: {'on' if ALT_TWO_LAYER else 'off'} (config \"alt_two_layer\")")
         say("   delta cross-cal K: " + ("Depol page default" if DELTA_CAL_K is None else f"{DELTA_CAL_K:g}")
             + " (config \"delta_cal_K\"; 0 = typing sheets off)")
+        say("   Fernald lidar ratio: " + ("monthly measured (Jan 77, Feb 80, Mar 82, else 77 sr)"
+                                         if FERNALD_SA.lower() == "monthly" else f"{float(FERNALD_SA):g} sr")
+            + f", delta-band S_a(R) {'on' if FERNALD_DELTA_SA else 'off'} (config \"fernald_lidar_ratio\", \"fernald_delta_sa\")")
         emit("P", 0, "Starting — copying raw files dropped into month folders")
         intake(root, dry_run=a.dry_run, say=say)
         inbox = inbox_dir(cfg)
@@ -865,8 +899,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     say(f"   fetched {d}: raw +{c['raw']} · mpl +{c['mpl']}")
         state_p = STATE / "state.json"
         state = _read_json(state_p, {})
-        # skip_days (the hand-processed September campaign) and "manual" days are never run here
-        skip = set(cfg.get("skip_days", []))
+        # skip_days (the hand-processed September campaign), test_days (TR40 tests, e.g. the afterpulse
+        # test) and "manual" days are never run here
+        skip = set(cfg.get("skip_days", [])) | set(cfg.get("test_days", []))
         days = [d for d in candidate_days(root, first, last)
                 if (a.include_today or d < f"{today:%Y-%m-%d}") and (not a.day or d in a.day)
                 and d not in skip and state.get(d, {}).get("status") != "manual"]

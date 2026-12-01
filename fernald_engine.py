@@ -153,6 +153,22 @@ LIDAR_RATIO_BANDS = [
 ]
 
 
+# Measured 532 nm aerosol lidar ratio for Chiang Mai: Mini-MPL co-pol NRB inverted with Fernald from 5 km and
+# constrained to the co-located AERONET AOD (tools/alt_lab/mpl_lidar_ratio.py; 3,228 cloud-free solutions,
+# Jan-Apr 2026). Median per month 77 / 80 / 82 sr in Jan / Feb / Mar (IQR 61-101 sr; by AOD: 75 sr below 0.3,
+# 88 sr at 0.3-0.6). April has 5 points only, so it is not used. Months without a measurement take
+# SA_DEFAULT_SR = the January value (dry season, AOD 0.20, closest to Nov-Dec). The delta-band lookup above
+# gave 50-55 sr (it reads the uncalibrated TR40 delta_v), against 77-82 sr measured. Re-measure each month as
+# AERONET data arrive (the wet season May-Oct is not measured yet).
+SA_MEASURED_BY_MONTH = {1: 77.0, 2: 80.0, 3: 82.0}
+SA_DEFAULT_SR = 77.0
+
+
+def lidar_ratio_for_month(month: int) -> float:
+    """Aerosol lidar ratio S_a [sr] for a calendar month: the measured monthly median, else SA_DEFAULT_SR."""
+    return float(SA_MEASURED_BY_MONTH.get(int(month), SA_DEFAULT_SR))
+
+
 def lidar_ratio_from_delta(delta_v, default_sa: float = 50.0, bands=LIDAR_RATIO_BANDS):
     """Map a δ_v profile to a height-resolved aerosol lidar ratio S_a(R) [sr].
 

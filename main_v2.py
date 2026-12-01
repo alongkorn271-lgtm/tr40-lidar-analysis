@@ -9,6 +9,7 @@ Phase 5: Step 4 migrated + configurable save figsize (this commit)
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -116,12 +117,18 @@ try:
         compute_fernald_from_nrb_df as _fernald_run,
         SIGMA_EXT_PRESETS as _SIGMA_PRESETS,
         AOD_META_COLUMNS as _AOD_META,
+        SA_DEFAULT_SR as _SA_DEFAULT,
+        lidar_ratio_for_month as _sa_for_month,
     )
     _HAS_FERNALD = True
 except ImportError:
     _HAS_FERNALD = False
     _SIGMA_PRESETS = {}
     _AOD_META = frozenset({"R_ref_m", "lidar_ratio_aer_sr", "S_a_source", "method"})
+    _SA_DEFAULT = 77.0
+
+    def _sa_for_month(month):
+        return _SA_DEFAULT
 
 # AERONET AOD comparison (Step 5 — Track 1 validation)
 try:
@@ -6398,9 +6405,12 @@ class Step5Page(ctk.CTkFrame):
         self.out_path   = tk.StringVar()
         self.method     = tk.StringVar(value="Fernald 1984")
         self.r_ref_m    = tk.DoubleVar(value=5000.0)
-        self.sa_sr      = tk.DoubleVar(value=50.0)
+        # measured on the Mini-MPL + AERONET (fernald_engine.SA_MEASURED_BY_MONTH); set from the NRB
+        # file's month when an NRB workbook is chosen
+        self.sa_sr      = tk.DoubleVar(value=_SA_DEFAULT)
         # δ-driven lidar ratio: use depol δ_v to pick a height-resolved S_a(R)
-        # instead of the single constant above (sa_sr becomes the fallback).
+        # instead of the single constant above (sa_sr becomes the fallback). Off by default:
+        # its bands read the uncalibrated δ_v and give 50-55 sr against 77-82 sr measured.
         self.use_delta_sa = tk.BooleanVar(value=False)
         self.delta_file   = tk.StringVar(value="")
         self.atm_mode   = tk.StringVar(value="US Standard Atm")
@@ -6577,7 +6587,8 @@ class Step5Page(ctk.CTkFrame):
         ctk.CTkLabel(
             body,
             text="R_ref: altitude where aerosol ≈ 0 (typically 4000–8000 m for nighttime TR40).  "
-                 "S_a [sr] @ 532 nm: urban 50–80, marine ~25, biomass smoke 70–100.",
+                 "S_a [sr] @ 532 nm measured at Chiang Mai (Mini-MPL + AERONET, 2026): Jan 77, Feb 80, "
+                 "Mar 82; other months 77 (set from the NRB file's month).",
             font=theme.F_TINY, text_color=theme.TEXT_MUTED, anchor="w",
             wraplength=480, justify="left",
         ).grid(row=3, column=0, sticky="w", pady=(0, 8))
@@ -6909,14 +6920,20 @@ class Step5Page(ctk.CTkFrame):
         if not self.nrb_path.get().strip() and self.app_state.step2_output:
             self.nrb_path.set(self.app_state.step2_output)
             self._refresh_sheets()
+            self._sa_from_name(self.app_state.step2_output)
             if not self.out_path.get().strip():
                 self.out_path.set(self._suggest_out_path(self.app_state.step2_output))
-        # Auto-chain: Depolarization (Step 3) workbook → δ source for S_a, and
-        # turn the δ-driven S_a on by default once δ becomes available.
+        # Auto-chain: Depolarization (Step 3) workbook → δ source for S_a. The δ-driven S_a stays
+        # off unless ticked (its bands disagree with the measured lidar ratio).
         dep = getattr(self.app_state, "depol_output", None)
         if dep and not self.delta_file.get().strip():
             self.delta_file.set(dep)
-            self.use_delta_sa.set(True)
+
+    def _sa_from_name(self, path: str):
+        """Set S_a to the measured value for the month in an NRB-<YYYY-MM-DD> file name."""
+        m = re.search(r"(\d{4})-(\d{2})-\d{2}", Path(path).name)
+        if m:
+            self.sa_sr.set(_sa_for_month(int(m.group(2))))
 
     @staticmethod
     def _suggest_out_path(nrb_path: str) -> str:
@@ -6934,6 +6951,7 @@ class Step5Page(ctk.CTkFrame):
         if p:
             self.nrb_path.set(p)
             self._refresh_sheets()
+            self._sa_from_name(p)
             if not self.out_path.get().strip():
                 self.out_path.set(self._suggest_out_path(p))
 

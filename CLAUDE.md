@@ -70,6 +70,11 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   (shift 0 always gave best r² across 33 files).
 - **MPL `.nc` → read with `netCDF4`, never xarray** (xarray was ~580× slower).
   MPL `lidar_ratio` is a fixed 30 sr.
+- **Fernald S_a is the measured lidar ratio** (since 2026-12-01): Mini-MPL + AERONET, Fernald from 5 km
+  (tools/alt_lab/mpl_lidar_ratio.py): 77 / 80 / 82 sr in Jan / Feb / Mar 2026, other months 77
+  (`fernald_engine.lidar_ratio_for_month`; GUI default, Auto run `fernald_lidar_ratio: "monthly"`).
+  The old δ-band S_a(R) (55/60/65/48 sr) read the uncalibrated δ_v and is off by default. AOD went up ~28 %
+  against the 50–55 sr runs. The wet season (May–Oct) is not measured yet.
 - **MPL depol = our δ: compare directly, do NOT convert** (corrected 2026-09-16, memory
   `mpl_depol_definition`). The MPL alternates linear/circular beams, so SigmaMPL's
   cross/(cross+co) (manual §4.14.1) IS the volume linear ratio δ_V, the same quantity as our cross/co.
@@ -111,8 +116,11 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   files are **never moved or deleted** (user, 2026-11-17): files dropped flat into a month folder
   (`intake`) and files in the raw inbox (`<root>/Raw data`, config `raw_inbox`, `intake_inbox`) are
   COPIED into `<day>/raw`, and Step 1's "Move" applies to Mini-MPL only; a day re-runs
-  whenever its raw/mpl file set changes, and only after it has ended (local midnight). Mini-MPL is
-  fetched only for days with TR40 raw (`mpl_all_days` to override); MPL-only days are not run.
+  whenever its raw/mpl file set changes, and only after it has ended (local midnight). Mini-MPL .nc is
+  fetched for EVERY day into the normal `<month>/<day>/mpl` folder (code default since 2026-12-01: the data
+  team wants every day's .nc, no results; `mpl_all_days: false` = TR40 days only); MPL-only days are
+  fetched, not run. `skip_days` = never fetched or run; `test_days` (25–27 Nov
+  afterpulse test) = no TR40 fetch, no run, Mini-MPL fetched.
   Step 3 subtracts the A(R) CSVs named in config `afterpulse` (`par`/`perp`; a relative path is taken
   from the repo). Since 2026-11-30 these are the 25–27 Nov 2026 roof-closed test files, kept in the repo
   at `file excel and pdf/afterpulse/AfterpulseTest-2026-11-25_27/` (scripts in `tools/afterpulse/`).
