@@ -7,6 +7,9 @@ ParticleTypePage is the main GUI's sidebar page "Particle type" (main_v2.py). Tw
   Aerosol_class sheet. Workbooks made before that sheet existed are typed on the fly from
   Depol_delta_v + NRB_co with the K in the field (default aerosol_typing.K_DEFAULT) and the
   delta_mol of the workbook's Parameters, so old days can be viewed without re-running them.
+* TR40 vs Mini-MPL (matched) — the day's NRB workbook and the .nc files in the day's mpl folder on one
+  grid: the MPL averaged inside each TR40 acquisition window, both in the same 30 m bins, classified with
+  the same rules, plus an agreement panel (compare_data / draw_compare / render_compare_png).
 * Mini-MPL — .nc files (netCDF4, never xarray) from a folder, searched recursively. Views:
   "Two-axis" (the same rules as the TR40, on the MPL's own delta, K = 1, delta_mol 0.0058), or
   SigmaMPL's own particle_type, grouped or as its 8 classes.
@@ -53,7 +56,7 @@ GROUPS = [("Clean aerosol (δv 0.01–0.03)", "#2a78d6"), ("Polluted aerosol (δ
           ("Cloud", "#1baf7a"), ("Dust / ash / rain (δv > 0.10)", "#eda100"), ("Molecular", "#e9e7e1"),
           ("Below noise / undetected", "#6f6e69")]
 CODE_TO_GROUP = np.array([2, 2, 3, 3, 4, 0, 1, 5])
-SOURCES = ("TR40 (NRB workbook)", "Mini-MPL (.nc)")
+SOURCES = ("TR40 (NRB workbook)", "Mini-MPL (.nc)", "TR40 vs Mini-MPL (matched)")
 MPL_VIEWS = ("Two-axis (δp × R_att)", "SigmaMPL grouped (6)", "SigmaMPL (8 classes)")
 
 
@@ -212,6 +215,172 @@ def render_png(out: Path, *, tr40_workbook: Optional[Path] = None, mpl_paths: Op
     return shares
 
 
+# ── TR40 vs Mini-MPL on one grid ──────────────────────────────────────────────
+# The two instruments differ in time step (TR40 one ~5-min profile every ~30 min, MPL every 5 min) and range
+# bin (3.75 m vs 30 m), so their class pictures are not comparable as drawn. The comparison uses the TR40's
+# own acquisition windows (file time = end, duration = shots / 20 Hz): the MPL profiles inside each window
+# are averaged (delta and R_att), both instruments are averaged into the same height bins, then classified
+# with the same rules. Each window is drawn as one slot (up to the next profile, at most SLOT_MAX_MIN), the
+# same slots in both panels; a third panel shows where the classes agree.
+COMPARE_BIN_M = 30.0
+SLOT_MAX_MIN = 40.0
+LASER_HZ = 20.0
+TR40_DELTA_MOL = 0.0042
+
+
+def _bin_mean(r_m: np.ndarray, M: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Mean of M (n_range, n) over height bins; NaN where a bin holds no finite value."""
+    out = np.full((edges.size - 1, M.shape[1]), np.nan)
+    idx = np.digitize(r_m, edges) - 1
+    for b in range(edges.size - 1):
+        rows = idx == b
+        if rows.any():
+            with np.errstate(invalid="ignore"):
+                out[b] = np.nanmean(M[rows], axis=0) if np.isfinite(M[rows]).any() else np.nan
+    return out
+
+
+def compare_data(nrb_path: Path, mpl_paths: List[Path], k: float = at.K_DEFAULT, bin_m: float = COMPARE_BIN_M,
+                 top_m: float = 6000.0, dp_spherical: float = at.DP_SPHERICAL) -> Dict[str, object]:
+    xl = pd.ExcelFile(nrb_path)
+    dmol, tail = TR40_DELTA_MOL, False
+    if "Parameters" in xl.sheet_names:
+        prm = pd.read_excel(xl, sheet_name="Parameters")
+        if "delta_mol" in prm and pd.notna(prm["delta_mol"].iloc[0]):
+            dmol = float(prm["delta_mol"].iloc[0])
+        if "perp_tail_removed" in prm and pd.notna(prm["perp_tail_removed"].iloc[0]):
+            tail = bool(prm["perp_tail_removed"].iloc[0])
+    if {"Depol_delta_v_cal", "R_att"} <= set(xl.sheet_names):
+        r, t_end, dct = _wide(xl, "Depol_delta_v_cal")
+        _, _, Rt = _wide(xl, "R_att")
+    elif {"Depol_delta_v", "NRB_co"} <= set(xl.sheet_names):
+        r, t_end, dv = _wide(xl, "Depol_delta_v")
+        _, _, nco = _wide(xl, "NRB_co")
+        dct = at.k_of_range(r, k, tail)[:, None] * dv
+        Rt = at.r_att_tr40(r, nco.T).T
+    else:
+        raise ValueError("the NRB workbook has no Depol_delta_v_cal + R_att (or Depol_delta_v + NRB_co) sheets")
+    ok = pd.notna(t_end)
+    t_end, dct, Rt = t_end[ok], dct[:, ok], Rt[:, ok]
+    shots = None
+    if "QC_calibration" in xl.sheet_names:
+        q = pd.read_excel(xl, sheet_name="QC_calibration")
+        if {"time", "shots"} <= set(q.columns):
+            s = pd.Series(pd.to_numeric(q["shots"], errors="coerce").to_numpy(), index=pd.to_datetime(q["time"]))
+            shots = np.array([s.iloc[int(np.argmin(np.abs(s.index - t)))] if len(s) else np.nan for t in t_end])
+    dur = pd.to_timedelta(np.where(np.isfinite(shots), shots / LASER_HZ, 300.0) if shots is not None
+                          else np.full(len(t_end), 300.0), unit="s")
+    t_start = t_end - dur
+    M = read_mpl(mpl_paths)
+    rm = np.asarray(M["r_km"], float) * 1000.0
+    dvm = np.asarray(M["depol"], float)
+    dvm = np.where((dvm > DEPOL_FILL_MAX) & (np.asarray(M["snr_cross"]) >= 3), dvm, np.nan)
+    Rm = at.r_att(rm, np.asarray(M["nrb"], float))
+    edges = np.arange(at.TYPING_RMIN_M, top_m + bin_m, bin_m)
+    zc = 0.5 * (edges[:-1] + edges[1:])
+    ct = at.classify(_bin_mean(r, dct, edges), _bin_mean(r, Rt, edges), dmol, dp_spherical)
+    cm = np.full(ct.shape, 6, np.int8)
+    pbl = np.full(len(t_end), np.nan)
+    n_mpl = np.zeros(len(t_end), int)
+    for i, (a, b) in enumerate(zip(t_start, t_end)):
+        sel = (M["t"] >= a - pd.Timedelta(minutes=5)) & (M["t"] <= b)      # MPL stamp = start of its 5 min
+        n_mpl[i] = int(sel.sum())
+        if not sel.any():
+            continue
+        with np.errstate(invalid="ignore"):
+            d_i = np.nanmean(dvm[sel], axis=0)
+            R_i = np.nanmean(Rm[sel], axis=0)
+        cm[:, i] = at.classify(_bin_mean(rm, d_i[:, None], edges)[:, 0], _bin_mean(rm, R_i[:, None], edges)[:, 0],
+                               MPL_DELTA_MOL, dp_spherical)
+        pb = np.asarray(M["pbls"])[sel]
+        pb = pb[np.isfinite(pb) & (pb > 0)]
+        pbl[i] = float(np.median(pb)) if pb.size else np.nan
+    cm[:, n_mpl == 0] = 6
+    slot_end = np.array([min(t_start[i + 1] if i + 1 < len(t_start) else t_end[i] + pd.Timedelta(minutes=SLOT_MAX_MIN),
+                             t_start[i] + pd.Timedelta(minutes=SLOT_MAX_MIN)) for i in range(len(t_start))])
+    return {"source": "compare", "t_start": t_start, "t_end": t_end, "slot_end": pd.DatetimeIndex(slot_end),
+            "z_km": zc / 1000.0, "edges_km": edges / 1000.0, "cls_tr40": ct, "cls_mpl": cm, "pbls": pbl,
+            "n_mpl": n_mpl, "bin_m": bin_m, "dp_spherical": dp_spherical}
+
+
+def compare_stats(data: Dict[str, object], hmax_km: float) -> Dict[str, float]:
+    z = np.asarray(data["z_km"]) * 1000.0
+    ct, cm = data["cls_tr40"], data["cls_mpl"]
+    # bins typed by both where at least one instrument sees aerosol (classes 1-4): clean air above the
+    # layer agrees trivially and would inflate the score
+    both = (ct != 6) & (cm != 6) & (z[:, None] <= hmax_km * 1000.0) & (np.isin(ct, (1, 2, 3, 4)) | np.isin(cm, (1, 2, 3, 4)))
+    out = {"all": float(np.mean(ct[both] == cm[both]) * 100) if both.any() else np.nan, "n": int(both.sum())}
+    for lo, hi in ((150, 500), (500, 1000), (1000, 2500)):
+        m = both & (z[:, None] >= lo) & (z[:, None] < hi)
+        out[f"{lo}-{hi}"] = float(np.mean(ct[m] == cm[m]) * 100) if m.any() else np.nan
+    return out
+
+
+def draw_compare(fig, data: Dict[str, object], hmax_km: float, show_pbls: bool, title: str) -> Dict[str, float]:
+    """Three panels on one time / height grid: TR40, Mini-MPL in the TR40 windows, agreement."""
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+    import matplotlib.dates as mdates
+    fig.clear()
+    axes = fig.subplots(3, 1, sharex=True, sharey=True)
+    st = compare_stats(data, hmax_km)
+    xs, xe = data["t_start"], data["slot_end"]
+    X = []
+    for a, b in zip(xs, xe):
+        X += [a, b]
+    X = pd.DatetimeIndex(X)
+    y = np.asarray(data["edges_km"], float)
+
+    def slots(C):                            # one column per slot, NaN columns for the gaps between slots
+        img = np.full((C.shape[0], 2 * C.shape[1] - 1), np.nan)
+        img[:, ::2] = C
+        return img
+
+    cmap = ListedColormap(at.CLASS_COLORS)
+    ag = np.where((data["cls_tr40"] == 6) | (data["cls_mpl"] == 6), np.nan,
+                  (data["cls_tr40"] != data["cls_mpl"]).astype(float))
+    panels = [(data["cls_tr40"].astype(float), cmap, (-0.5, 6.5), "TR40"),
+              (data["cls_mpl"].astype(float), cmap, (-0.5, 6.5), "Mini-MPL, averaged in the TR40 windows"),
+              (ag, ListedColormap(["#cfcfcf", "#d1495b"]), (-0.5, 1.5),
+               f"agreement on aerosol bins (typed by both, aerosol in at least one): same class {st['all']:.0f} % "
+               f"(150-500 m {st['150-500']:.0f} % · 0.5-1 km {st['500-1000']:.0f} % · 1-2.5 km {st['1000-2500']:.0f} %)")]
+    for ax, (C, cm_, (v0, v1), label) in zip(axes, panels):
+        ax.set_facecolor("white")
+        ax.pcolormesh(X, y, slots(C), cmap=cm_, vmin=v0, vmax=v1, shading="flat", rasterized=True)
+        if show_pbls and ax is not axes[2]:
+            mid = xs + (data["t_end"] - xs) / 2
+            ok = np.isfinite(data["pbls"])
+            ax.plot(mid[ok], data["pbls"][ok], "o-", color="#0b0b0b", ms=2.5, lw=0.8, alpha=0.8)
+        ax.set_ylim(0, hmax_km)
+        ax.set_ylabel("km AGL")
+        ax.set_title(label, loc="left", fontsize=10)
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+    span = data["t_end"][-1] - data["t_start"][0]
+    axes[2].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M" if span <= pd.Timedelta("1D") else "%d %b %H:%M"))
+    axes[2].set_xlabel(f"local time (UTC+7) · same {data['bin_m']:.0f} m height bins and the TR40 acquisition windows"
+                       + (" · black = MPL pbls" if show_pbls else ""))
+    fig.suptitle(title + f"  (δp spherical/mixed edge {data.get('dp_spherical', at.DP_SPHERICAL):g})", x=0.01, ha="left",
+                 fontsize=11, fontweight="bold")
+    handles = [Patch(color=c, label=l) for c, l in zip(at.CLASS_COLORS, at.CLASS_NAMES)]
+    handles += [Patch(color="#cfcfcf", label="same class"), Patch(color="#d1495b", label="different class")]
+    axes[2].legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, -0.32), ncol=3, frameon=False, fontsize=9)
+    fig.tight_layout()
+    return st
+
+
+def render_compare_png(out: Path, *, tr40_workbook: Path, mpl_paths: List[Path], k: float = at.K_DEFAULT,
+                       hmax_km: float = 6.0, title: str = "", dp_spherical: float = at.DP_SPHERICAL) -> Dict[str, float]:
+    """TR40 vs Mini-MPL on one grid, without the GUI (Agg), for Auto run's daily pictures."""
+    from matplotlib.figure import Figure
+    data = compare_data(tr40_workbook, list(mpl_paths), k, dp_spherical=dp_spherical)
+    fig = Figure(figsize=(12, 9.5), dpi=130)
+    st = draw_compare(fig, data, hmax_km, True, title)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=130, bbox_inches="tight", facecolor="white")
+    return st
+
+
 # ── page ──────────────────────────────────────────────────────────────────────
 class ParticleTypePage(ctk.CTkFrame):
     def __init__(self, master, app_state=None):
@@ -294,7 +463,18 @@ class ParticleTypePage(ctk.CTkFrame):
 
     # -- helpers -------------------------------------------------------------
     def _is_tr40(self) -> bool:
-        return self.source_var.get() == SOURCES[0]
+        """True for the sources that start from an NRB workbook (TR40 alone, or TR40 vs Mini-MPL)."""
+        return self.source_var.get() in (SOURCES[0], SOURCES[2])
+
+    def _is_compare(self) -> bool:
+        return self.source_var.get() == SOURCES[2]
+
+    @staticmethod
+    def _mpl_for(nrb_path: Path, day: str) -> List[Path]:
+        """The day's Mini-MPL files next to the workbook: <day>/out/NRB-*.xlsx -> <day>/mpl/*.nc."""
+        folder = Path(nrb_path).parent.parent / "mpl"
+        files = scan_mpl(folder) if folder.is_dir() else pd.DataFrame()
+        return [] if files.empty else list(files[files.day == day[:10]].path)
 
     def _k(self) -> float:
         try:
@@ -307,7 +487,7 @@ class ParticleTypePage(ctk.CTkFrame):
             return
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        self.fig = Figure(figsize=(11, 4.6), dpi=100)
+        self.fig = Figure(figsize=(11, 7.5), dpi=100)
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.plot_body)
         self.canvas.get_tk_widget().grid(row=0, column=0, sticky="nsew")
         bar = tk.Frame(self.plot_body)
@@ -363,14 +543,20 @@ class ParticleTypePage(ctk.CTkFrame):
         if not paths:
             self.status.set("Pick a day", "error")
             return
-        tr40, k = self._is_tr40(), self._k()
+        tr40, k, compare = self._is_tr40(), self._k(), self._is_compare()
+        mpl_paths = self._mpl_for(paths[0], day) if compare else []
+        if compare and not mpl_paths:
+            self.status.set("No Mini-MPL files in this day's mpl folder", "error")
+            return
         self.load_btn.configure(state="disabled")
-        self.status.set("Reading the workbook…" if tr40 else f"Reading {len(paths)} files…", "running")
+        self.status.set("Reading the workbook and the Mini-MPL files…" if compare else
+                        "Reading the workbook…" if tr40 else f"Reading {len(paths)} files…", "running")
         q: "queue.Queue" = queue.Queue()
 
         def work():                       # worker thread: no Tk calls here, only the queue
             try:
-                q.put(("ok", read_tr40(paths[0], k) if tr40 else read_mpl(paths)))
+                q.put(("ok", compare_data(paths[0], mpl_paths, k) if compare else
+                       read_tr40(paths[0], k) if tr40 else read_mpl(paths)))
             except Exception as e:
                 q.put(("error", str(e)))
 
@@ -401,6 +587,13 @@ class ParticleTypePage(ctk.CTkFrame):
         except ValueError:
             hmax = 6.0
         self._ensure_canvas()
+        if self.data["source"] == "compare":
+            st = draw_compare(self.fig, self.data, hmax, self.pbls_var.get(),
+                              f"Particle type, TR40 vs Mini-MPL on one grid · {self.day}")
+            self.canvas.draw_idle()
+            self.status.set(f"Same class on aerosol bins {st['all']:.0f} % (150-500 m {st['150-500']:.0f} % · "
+                            f"0.5-1 km {st['500-1000']:.0f} % · 1-2.5 km {st['1000-2500']:.0f} %)", "ok")
+            return
         if self.data["source"] == "tr40":
             title = f"TR40 two-axis aerosol class · {self.day} · {len(self.data['t'])} profiles ({self.data['note']})"
         else:
@@ -414,7 +607,7 @@ class ParticleTypePage(ctk.CTkFrame):
         if self.fig is None or self.data is None:
             self.status.set("Nothing plotted yet", "error")
             return
-        tag = "TR40" if self.data["source"] == "tr40" else "MPL"
+        tag = {"tr40": "TR40", "mpl": "MPL", "compare": "TR40_vs_MPL"}[self.data["source"]]
         f = filedialog.asksaveasfilename(defaultextension=".png", initialfile=f"particle_type_{tag}_{self.day}.png",
                                          filetypes=[("PNG", "*.png"), ("PDF", "*.pdf")])
         if f:

@@ -55,8 +55,11 @@ auto_run_gui.py            AutoRunPage = main GUI sidebar page "Auto run" (AUTOM
                            (auto_run_gui.bat): pick days, run / preview, % + per-day status (--progress lines)
 particle_type_gui.py       ParticleTypePage = sidebar Step 8 "Particle type": TR40 two-axis classes (NRB workbook
                            Aerosol_class, or typed on the fly for old workbooks) and Mini-MPL (two-axis / SigmaMPL
-                           classes); render_png() makes Auto run's daily pictures; loads nothing at init
-aerosol_typing.py          two-axis typing: δ_cal = K(z)·δ (3.36 far field, vs Mini-MPL), R_att, δp, classes 0–6; the Depol
+                           classes); render_png() makes Auto run's daily pictures; loads nothing at init.
+                           Source "TR40 vs Mini-MPL (matched)" / render_compare_png(): MPL averaged in each TR40
+                           window, same 30 m bins, same rules, agreement panel (% on aerosol bins only)
+aerosol_typing.py          two-axis typing: δ_cal = K(z)·δ (3.36 far field, vs Mini-MPL), R_att, δp, classes 0–6 (spherical /
+                           mixed edge δp 0.10 since 2026-12-01, was 0.08; R_att kept over Fernald R, typing_fernald_r.py); the Depol
                            step writes Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class (appended sheets)
 validation_engine.py       cross-checks;  calc_theory.py  Rayleigh/molecular theory
 bao_theme.py / gui_theme.py / modern_theme.py   UI themes

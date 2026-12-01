@@ -14,13 +14,20 @@ scattering ratio (amount).
               on the Mini-MPL scale, 1 + (R - 1) x 0.73 (R_SCALE_TR40)
   delta_p   = [(1+dm) dc R - dm (1+dc)] / [(1+dm) R - (1+dc)]     (dc = delta_cal, dm = delta_mol of the receiver)
 
-Classes (codes are stable; thresholds from typical 532 nm values — smoke / urban delta_p 0.02-0.08,
-polluted dust 0.1-0.25, dust ~0.3; Burton et al. 2012, Groß et al. 2013 — and checked on the Mini-MPL
-year: the burning season is dominated by class 1; TR40 x K and MPL agree on 85 % of shared layers):
+Classes (codes are stable; thresholds from typical 532 nm values — smoke / urban delta_p 0.02-0.08 (aged
+smoke up to ~0.10), polluted dust 0.1-0.25, dust ~0.3; Burton et al. 2012, Groß et al. 2013 — and checked
+on the Mini-MPL year: the burning season is dominated by class 1):
   0 clean air            R_att < 1.3 (too little aerosol to type)
-  1 dense spherical      delta_p < 0.08 and R_att >= 5        biomass smoke / heavy haze
-  2 light spherical      delta_p < 0.08 and 1.3 <= R_att < 5  background / urban haze
-  3 mixed                0.08 <= delta_p < 0.20               smoke or haze mixed with dust
+  1 dense spherical      delta_p < 0.10 and R_att >= 5        biomass smoke / heavy haze
+  2 light spherical      delta_p < 0.10 and 1.3 <= R_att < 5  background / urban haze
+  3 mixed                0.10 <= delta_p < 0.20               smoke or haze mixed with dust
+The spherical / mixed edge is 0.10 since 2026-12-01 (was 0.08; tools/alt_lab/dp_threshold.py):
+- The Nov 2026 haze sits at delta_p 0.062-0.067 (both lidars), and the night-to-night K uncertainty is 15 %.
+  At 0.08, layers flipped class on calibration noise.
+- At 0.10, TR40 and MPL agree on 92 % of the aerosol layers at night (81 % before; 81 % against 58 % at
+  200-500 m).
+- The MPL's daily mixed share still follows AERONET's fine-mode fraction (Spearman -0.57).
+- AERONET's coarse share is only 7 %.
   4 dust                 delta_p >= 0.20 and R_att < 100
   5 cloud                R_att >= 100
   6 no type              delta or R_att missing (low SNR, no reference)
@@ -51,7 +58,7 @@ R_REF_M = (4500.0, 5500.0)
 TYPING_RMIN_M = 150.0       # TR40 profiles start here (overlap O ~ 0.99 at 149 m); below = "no type".
                             # Typing below 200 m is fine (user, 2026-11-30), so no higher cut.
 R_CLEAN, R_DENSE, R_CLOUD = 1.3, 5.0, 100.0
-DP_SPHERICAL, DP_DUST = 0.08, 0.20
+DP_SPHERICAL, DP_DUST = 0.10, 0.20       # spherical / mixed edge 0.08 until 2026-12-01 (see the docstring)
 
 CLASS_NAMES = ["clean air", "dense spherical (smoke / heavy haze)", "light spherical (haze)",
                "mixed (smoke/haze + dust)", "dust", "cloud", "no type"]
@@ -121,17 +128,18 @@ def delta_p(delta_cal, R, delta_mol) -> np.ndarray:
     return np.where((den > 0) & (R >= R_CLEAN), out, np.nan)
 
 
-def classify(delta_cal, R, delta_mol) -> np.ndarray:
-    """Class codes 0-6 (int8) for calibrated volume delta and R_att of the same shape."""
+def classify(delta_cal, R, delta_mol, dp_spherical: float = DP_SPHERICAL) -> np.ndarray:
+    """Class codes 0-6 (int8) for calibrated volume delta and R_att of the same shape.
+    dp_spherical: the spherical / mixed edge of delta_p (default DP_SPHERICAL; a test value for studies)."""
     dc, R = np.asarray(delta_cal, float), np.asarray(R, float)
     dp = delta_p(dc, R, delta_mol)
     c = np.full(dc.shape, 6, np.int8)
     fin_r = np.isfinite(R)
     c[fin_r & (R < R_CLEAN)] = 0
     ok = np.isfinite(dp) & fin_r & (R >= R_CLEAN) & (R < R_CLOUD)
-    c[ok & (dp < DP_SPHERICAL) & (R >= R_DENSE)] = 1
-    c[ok & (dp < DP_SPHERICAL) & (R < R_DENSE)] = 2
-    c[ok & (dp >= DP_SPHERICAL) & (dp < DP_DUST)] = 3
+    c[ok & (dp < dp_spherical) & (R >= R_DENSE)] = 1
+    c[ok & (dp < dp_spherical) & (R < R_DENSE)] = 2
+    c[ok & (dp >= dp_spherical) & (dp < DP_DUST)] = 3
     c[ok & (dp >= DP_DUST)] = 4
     c[fin_r & (R >= R_CLOUD)] = 5
     return c

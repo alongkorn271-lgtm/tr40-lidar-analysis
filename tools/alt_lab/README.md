@@ -49,6 +49,9 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `pol_lab3.py` | Re-test of ⊥ / δ / ∥ confirmed by ⊥ / joint ∥+⊥ (adaptive window) on the data before (`cache_pol/pretail/`) and after the ⊥ near-field tail A(R) (`cache_pol/`, rebuilt from the re-run). Result below. |
 | `afternoon_aod.py` | Why the TR40 Fernald AOD reads high against AERONET in the afternoon: TR40 vs the co-located Mini-MPL at the same S_a and range, per layer and hour, and both against AERONET. Result below. |
 | `sa_well_mixed.py` | Column lidar ratio from well-mixed cases only (13–17 h): the near-ground signal ratio, PBL and hour-of-day subsets per month, from the mpl_lidar_ratio results. Result below. |
+| `typing_fernald_r.py` | Typing with the Fernald backscatter ratio as the amount axis instead of R_att: TR40 vs Mini-MPL class agreement for R_att ×0.73 / Fernald R / Fernald R + LOO scale. Result below. |
+| `typing_vs_aeronet.py` | Typing against AERONET (independent): column S_a and δ_p from the almucantar inversions, sphericity, fine-mode fraction (SDA) vs our δ_p and the daily mixed + dust share. Result below. |
+| `dp_threshold.py` | Where to put the spherical / mixed δ_p edge (0.06–0.15): TR40 vs MPL agreement, mixed + dust share, MPL daily share against AERONET. Result below. |
 
 ## Results so far (Nov 2026, median |ALT − MPL PBL|, 1–14 → 16–23 Nov)
 | Setting | Score | Notes |
@@ -190,3 +193,44 @@ Median S_a (sr) by local time. The pattern holds in every month and at every AOD
   Nov 62, default 66 (was 77 / 80 / 82 / 75).
 - TR40 Nov at 62 sr against AERONET (±15 min, daytime): 0.94 (0.78 at 7–10 h, 0.81 at 10–13 h, 1.36 at
   13–17 h), |Δ| 0.049. The afternoon 1.36 is the TR40/MPL scale that is still open.
+
+## Typing amount axis and AERONET as the type reference (`typing_fernald_r.py`, `typing_vs_aeronet.py`, 2026-12-01)
+Same class, TR40 vs MPL, Nov 2026 nights, 100-m layers, 1,428 pairs:
+
+| Amount axis | All | 200–500 m | 0.5–1 km | 1–2.5 km |
+|---|---|---|---|---|
+| **R_att ×0.73 (current)** | **83 %** | 58 % | 84 % | 88 % |
+| Fernald R | 61 % | 61 % | 57 % | 62 % |
+| Fernald R + TR40 scale (LOO) | 66 % | 65 % | 61 % | 68 % |
+
+- The Fernald R is ~1/1.39 of R_att. Many layers move to R < 1.3 or δ_p ≥ 0.08, so "mixed" rises from 10–14 % to
+  22–42 %. The class edges were set with R_att, so the typing keeps R_att.
+
+AERONET Nov 2026 (almucantar L1.5, 85 retrievals on 18 days; SDA 423 on 11 days):
+- Column S_a(532) is 66 sr (IQR 59–74). This independently confirms the well-mixed 62–66 sr.
+- δ_p(532) is 0.008 (spheroid model; it reads low for fine particles). Sphericity is 93 %, coarse share of
+  AOD(440) 7 %, fine-mode fraction 0.78, SSA(440) 0.89: fine, spherical, absorbing aerosol (smoke / urban haze).
+- Our layer δ_p at night: TR40 0.067, MPL 0.062. "Mixed + dust" is 16 % (TR40) / 12 % (MPL) with R_att, but
+  22 % / 42 % with Fernald R. AERONET's small coarse share supports the R_att version.
+- Per day (9–17 h, 0.5–2.5 km): the TR40 daytime mixed + dust share jumps between 2 and 100 % and does not track
+  AERONET (Spearman with FMF / sphericity / coarse share +0.05 / +0.08 / +0.06). The MPL does track it (−0.52
+  with FMF, 8 days). TR40 daytime typing is noise-limited (⊥ SNR to ~1.6 km). Re-test it with the 0.2 nm filter.
+
+## Spherical / mixed δ_p edge (`dp_threshold.py`, 2026-12-01)
+Nov 2026 nights, R_att typing, TR40 vs MPL same class on aerosol layers. Layer δ_p p25 / p50 / p75 / p90:
+TR40 0.058 / 0.067 / 0.076 / 0.085, MPL 0.053 / 0.062 / 0.071 / 0.082.
+
+| Edge | Same class (aerosol layers) | 200–500 m / 0.5–1 km / 1–2.5 km | Mixed + dust TR40 / MPL | MPL daily vs AERONET FMF |
+|---|---|---|---|---|
+| 0.06 | 68 % | 80 / 79 / 62 % | 71 / 56 % | +0.74 (wrong sign) |
+| **0.08 (now)** | 81 % | 58 / 84 / 86 % | 16 / 12 % | −0.52 |
+| **0.10** | 92 % | 81 / 97 / 93 % | 1 / 1 % | −0.57 |
+| 0.12–0.15 | 95 % | 92–95 / 97 / 94 % | 0 % | −0.36…−0.46 |
+
+- The 0.08 edge sits just above the haze median, so a ±15 % K (night-to-night CV) moves many layers across
+  it. 0.10 is ~2σ above, is still a literature edge (smoke ≤ 0.08–0.10, polluted dust 0.10–0.25), and
+  keeps the daily signal against AERONET. Above 0.12 the "mixed" class empties. The decision is open.
+- Matched daily pictures (particle_type_gui, all hours, 30 m bins, aerosol bins): 24 Nov 28 → 38 %,
+  20 Nov 32 → 45 % same class going 0.08 → 0.10. These scores are lower than the night ones because of daytime
+  noise and, on 24 Nov 02–09 h, the MPL reading "clean" under its pbls at 3–4 km. Its 4.5–5.5 km R_att reference
+  is probably not clean there.

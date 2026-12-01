@@ -577,6 +577,17 @@ def particle_type_pics(dayd: Path, day: str, suffixes, say) -> List[str]:
             made.append(f.name)
     except Exception as e:
         say(f"   [WARN] Mini-MPL particle-type picture: {e}")
+        files = []
+    for sfx in suffixes:                      # TR40 vs Mini-MPL on one grid (MPL averaged in the TR40 windows)
+        wb = dayd / "out" / f"NRB-{day}{sfx}.xlsx"
+        if wb.exists() and files:
+            try:
+                f = out / f"ParticleType-compare-{day}{sfx}.png"
+                ptg.render_compare_png(f, tr40_workbook=wb, mpl_paths=[p.path for p in files],
+                                       title=f"Particle type, TR40 vs Mini-MPL on one grid · {day}{sfx}")
+                made.append(f.name)
+            except Exception as e:
+                say(f"   [WARN] TR40 vs Mini-MPL particle-type picture {wb.name}: {e}")
     if made:
         say(f"   particle-type pictures: {', '.join(made)}")
     return made
