@@ -1165,8 +1165,65 @@ def layer_depol_stats(r_m, delta, nrb, lower, upper, delta_mol, snr_perp=None) -
     return out
 
 
+# How far to trust ALT_upper_m, decided from the profile itself (no MPL, no manual pick; tools/alt_lab/
+# alt_decide.py, Nov 2026). Every falling edge >= CONF_ML_MIN of the strongest is a candidate h, with
+#   s = edge strength W(h)/min W, f = share of the aerosol excess (R_att - 1)+ between 150 m and the window top
+#   that lies below h, a = aerosol left above (median excess over h+100..h+600 m / over h-400..h-100 m, <= 1),
+#   score = sqrt(s) * f * (1 - a).
+# ALT_conf = "good" when the chosen top has f >= CONF_SHARE_MIN, a <= CONF_ABOVE_MAX and a score at least
+# CONF_MARGIN_MIN x the best other candidate; else "uncertain". Nov 2026: good 43 % of tops, 112 m from the
+# usable Mini-MPL PBL, against 164 m for the uncertain ones (f and a alone: 57 % good, 117 m vs 177 m).
+CONF_ML_MIN, CONF_SHARE_MIN, CONF_ABOVE_MAX, CONF_MARGIN_MIN = 0.3, 0.6, 0.5, 1.5
+
+
+def alt_confidence(r_m, y_raw, upper, rmin, rmax, order=FFT_ORDER, pad_frac=FFT_PAD_FRAC) -> Dict[str, object]:
+    """ALT_conf ("good" / "uncertain" / "none"), ALT_share_below, ALT_aerosol_above and ALT_edge_margin for
+    the upper top (see CONF_* above)."""
+    out = {"ALT_conf": "none", "ALT_share_below": np.nan, "ALT_aerosol_above": np.nan, "ALT_edge_margin": np.nan}
+    if not np.isfinite(upper):
+        return out
+    s_ = _lowpassed(r_m, y_raw, UPPER_FC, order, pad_frac)
+    if s_ is None:
+        return out
+    W = hwct_haar_step_adaptive(s_[1], s_[0], UPPER_K, UPPER_AMIN_M, UPPER_AMAX_M)
+    cands = falling_edges(W, s_[0], rmin, rmax, multilayer_limit=CONF_ML_MIN)
+    if not cands:
+        return out
+    import aerosol_typing as _at
+    r = np.asarray(r_m, float)
+    R = _at.r_att_tr40(r, np.asarray(y_raw, float)[None, :])[0]
+    ex = np.clip(np.nan_to_num(R - 1.0, nan=0.0), 0, None)
+    win = (r >= 150.0) & (r <= rmax)
+    total = float(np.trapezoid(ex[win], r[win])) if win.sum() > 2 else np.nan
+    wmin = min(w for _, w in cands)
+    rows = []
+    for h, w in cands:
+        below = (r >= 150.0) & (r <= h)
+        f = float(np.trapezoid(ex[below], r[below]) / total) if total and total > 0 and below.sum() > 2 else 0.0
+        with np.errstate(invalid="ignore"):
+            up = np.nanmedian(ex[(r >= h + 100) & (r <= h + 600)])
+            dn = np.nanmedian(ex[(r >= h - 400) & (r <= h - 100)])
+        a = float(np.clip(up / dn, 0, 1)) if np.isfinite(dn) and dn > 0 and np.isfinite(up) else 1.0
+        s = float(w / wmin)
+        rows.append((h, f, a, np.sqrt(s) * f * (1 - a)))
+    k = int(np.argmin([abs(h - upper) for h, *_ in rows]))
+    if abs(rows[k][0] - upper) > 1.0:              # the upper top is always one of these candidates
+        return out
+    others = [x[3] for i, x in enumerate(rows) if i != k]
+    rival = max(others) if others else 0.0
+    # no rival edge (or none with a positive score): the margin test passes; the cell stays blank, because an
+    # infinite ratio would be written as the text "inf" into a numeric column
+    margin = rows[k][3] / rival if rival > 0 else np.nan
+    margin_ok = (not rival > 0) or margin >= CONF_MARGIN_MIN
+    f, a = rows[k][1], rows[k][2]
+    out.update(ALT_share_below=f, ALT_aerosol_above=a, ALT_edge_margin=float(margin),
+               ALT_conf="good" if (f >= CONF_SHARE_MIN and a <= CONF_ABOVE_MAX and margin_ok) else "uncertain")
+    return out
+
+
 TWO_LAYER_COLS = ["ALT_lower_m", "ALT_upper_m", "two_layer", "layer1_delta_v", "layer2_delta_v", "free_delta_v",
-                  "layer1_R_att", "layer2_R_att", "layer1_delta_p", "layer2_delta_p"]
+                  "layer1_R_att", "layer2_R_att", "layer1_delta_p", "layer2_delta_p",
+                  "ALT_conf", "ALT_share_below", "ALT_aerosol_above", "ALT_edge_margin"]
 
 
 # -----------------------------------------------------------------------------
@@ -1382,6 +1439,19 @@ def _definitions_sheet(args) -> pd.DataFrame:
              f"ครึ่งหน้าต่าง = {UPPER_K} × ความสูง ({UPPER_AMIN_M:g}–{UPPER_AMAX_M:g} m), fc {UPPER_FC}", "m AGL",
              "ใกล้ PBL ของ MPL ที่สุด (พ.ย. 2569: median |Δ| 108–156 m)"),
             ("two_layer", "ของเรา (สองชั้น)", f"True = ยอดสองค่าห่างกัน > {TWO_LAYER_MIN_SEP_M:g} m", "-", "-", ""),
+            ("ALT_conf", "ของเรา (ความมั่นใจ)",
+             "ความน่าเชื่อถือของ ALT_upper_m ตัดสินจากโปรไฟล์เอง (ไม่ใช้ MPL): good / uncertain / none",
+             f"good = ละอองใต้ยอด ≥ {CONF_SHARE_MIN:.0%} · เหลือเหนือยอด ≤ {CONF_ABOVE_MAX:.0%} · "
+             f"คะแนนขอบนี้ ≥ {CONF_MARGIN_MIN:g} เท่าของขอบอื่น", "-",
+             "พ.ย. 2569: good 43 % ของยอด ต่างจาก MPL 112 m · uncertain ต่าง 164 m"),
+            ("ALT_share_below", "ของเรา (ความมั่นใจ)",
+             "สัดส่วนละออง (R_att − 1) ระหว่าง 150 m ถึงยอดหน้าต่าง ที่อยู่ใต้ ALT_upper_m", "", "0–1", ""),
+            ("ALT_aerosol_above", "ของเรา (ความมั่นใจ)",
+             "ละอองที่เหลือเหนือยอด: median (R_att − 1) ที่ +100..+600 m ÷ ที่ −400..−100 m (สูงสุด 1)", "", "0–1",
+             "น้อย = เหนือยอดสะอาด"),
+            ("ALT_edge_margin", "ของเรา (ความมั่นใจ)",
+             "คะแนนของขอบที่เลือก ÷ คะแนนสูงสุดของขอบอื่น (คะแนน = √ความแรง × สัดส่วนใต้ยอด × (1 − เหนือยอด))",
+             "", "-", "≥ 1.5 = ขอบนี้เด่นชัด · ว่าง = ไม่มีขอบอื่นให้เทียบ (ผ่านเกณฑ์นี้)"),
             ("layer1_delta_v / layer2_delta_v / free_delta_v", "ของเรา (δ)",
              "median δ_v ของชั้นล่าง (450 m ถึงยอดล่าง), ชั้นบน (ยอดล่าง→ยอดบน), เหนือชั้น (ยอดบน+200 ถึง +700 m)",
              "เฉพาะช่องที่ SNR ⊥ ≥ 3", "-",
@@ -1928,6 +1998,8 @@ def main():
                     profile_res["two_layer"] = bool(np.isfinite(lo_top) and np.isfinite(up_top)
                                                     and up_top - lo_top > TWO_LAYER_MIN_SEP_M)
                     profile_res["layer_gap_rise"] = layer_gap_rise(r_m, ycol, lo_top, up_top, args.order, args.pad_frac)
+                    profile_res.update(alt_confidence(r_m, ycol, up_top, TWO_LAYER_RMIN_M, tl_hi, args.order,
+                                                      args.pad_frac) if tl_hi > TWO_LAYER_RMIN_M else {})
                     if delta_prof is not None:
                         sx = (np.interp(r_m, r_snrx, snrx_map[slot], left=np.nan, right=np.nan)
                               if snrx_map and slot in snrx_map else None)
@@ -2076,7 +2148,8 @@ def main():
             }
         )
         if args.two_layer:      # appended last: the existing columns keep their places and meaning
-            results_rows[-1].update({c: profile_res.get(c, False if c == "two_layer" else np.nan)
+            results_rows[-1].update({c: profile_res.get(c, False if c == "two_layer" else "none" if c == "ALT_conf"
+                                                        else np.nan)
                                      for c in TWO_LAYER_COLS + ["layer_gap_rise"]})
 
         # ── Track 3: Cloud detection per profile ───────────────────────────
@@ -2228,6 +2301,8 @@ def main():
             "S5_site_lat_lon": f"{SITE_LAT_DEG:.6f} N, {SITE_LON_DEG:.6f} E, UTC+{SITE_UTC_OFFSET_H:g}",
             "S5_night_until_sunrise_plus_h": NIGHT_UNTIL_SUNRISE_H,
             "S5_two_layer_enter_stay_m": f"{TWO_LAYER_ENTER_M:g} / {TWO_LAYER_STAY_M:g} (3-profile median, gap > {CONT_GAP_MIN:g} min = new run)",
+            "ALT_conf_rule": (f"good: share below >= {CONF_SHARE_MIN:g}, aerosol above <= {CONF_ABOVE_MAX:g}, "
+                              f"score >= {CONF_MARGIN_MIN:g} x next candidate (edges >= {CONF_ML_MIN:g} of the strongest)"),
             "S5_layer_gap_rel": LAYER_GAP_REL,
             "S5_unmerged_max_drop_m": UNMERGED_MAX_DROP_M,
         }]

@@ -33,26 +33,36 @@ def table(path, sheet):
     return pd.DataFrame(rows[1:], columns=rows[0])
 
 
-want = sys.argv[1:]
-for dd in sorted(p for p in (root / "November-2026").iterdir() if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}$", p.name)):
+want = [a for a in sys.argv[1:] if not a.startswith("--")]   # day filter; options such as --force are not days
+MONTHS = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--month=")] or ["November-2026"]
+for dd in sorted(p for m in MONTHS for p in (root / m).iterdir() if p.is_dir() and re.match(r"\d{4}-\d{2}-\d{2}$", p.name)):
     day = dd.name
     if want and day not in want:
         continue
     out = dd / "out"
-    alt, nrb, mpl = out / f"ALT-{day}.xlsx", out / f"NRB-{day}.xlsx", out / f"MPL-{day}.xlsx"
-    if not (alt.exists() and nrb.exists()):
+    mpl = out / f"MPL-{day}.xlsx"
+    # one workbook pair for the day, or one per setting block (-block<n>, e.g. split at a hardware change)
+    pairs = [(out / f"ALT-{day}.xlsx", out / f"NRB-{day}.xlsx")]
+    if not pairs[0][0].exists():
+        pairs = [(a_, out / a_.name.replace("ALT-", "NRB-", 1)) for a_ in sorted(out.glob(f"ALT-{day}-block*.xlsx"))]
+    pairs = [(a_, n_) for a_, n_ in pairs if a_.exists() and n_.exists()]
+    if not pairs:
         continue
     if (C / f"{day}.npz").exists() and "--force" not in sys.argv:
         print(day, "cached"); continue
-    r, t, Y = wide(alt, "Input_NRB_raw")
-    rs, ts, S = wide(nrb, "SNR")
-    Smap = {tt: S[:, j] for j, tt in enumerate(ts)}
-    Sa = np.full_like(Y, np.nan)
-    for j, tt in enumerate(t):                       # match by nearest time (within 2 min)
-        k = min(ts, key=lambda x: abs(x - tt)) if ts else None
-        if k is not None and abs(k - tt) <= pd.Timedelta("2min"):
-            Sa[:, j] = np.interp(r, rs, Smap[k], left=np.nan, right=np.nan)
-    a = table(alt, "ALT_results")
+    Ys, Ss, ts_all, tabs = [], [], [], []
+    for alt, nrb in pairs:
+        r, t, Y = wide(alt, "Input_NRB_raw")
+        rs, ts, S = wide(nrb, "SNR")
+        Smap = {tt: S[:, j] for j, tt in enumerate(ts)}
+        Sa = np.full_like(Y, np.nan)
+        for j, tt in enumerate(t):                   # match by nearest time (within 2 min)
+            k = min(ts, key=lambda x: abs(x - tt)) if ts else None
+            if k is not None and abs(k - tt) <= pd.Timedelta("2min"):
+                Sa[:, j] = np.interp(r, rs, Smap[k], left=np.nan, right=np.nan)
+        Ys.append(Y); Ss.append(Sa); ts_all += t; tabs.append(table(alt, "ALT_results"))
+    Y, Sa, t = np.hstack(Ys), np.hstack(Ss), ts_all
+    a = pd.concat(tabs, ignore_index=True)
     a.to_csv(C / f"{day}_alt.csv", index=False, encoding="utf-8-sig")
     if mpl.exists():
         m = table(mpl, "rmin-rmax")[["Time", "PBL from MPL (m)", "Cloud1 base (m)"]]

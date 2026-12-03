@@ -60,10 +60,30 @@ from nrb_engine import (
 # the Cabannes line alone, 0.0144 with the whole Raman band (Behrendt & Nakamura
 # 2002, Opt. Express 10, 805; their anchors 0.2-0.5 nm -> 0.0036-0.0038 reproduce
 # with the line-by-line sum used to fill in the rest: 1 nm -> 0.0042, 2 nm -> 0.0058,
-# 3 nm -> 0.0080). This receiver has a single 1 nm filter ahead of the polarizing
+# 3 nm -> 0.0080). This receiver had a single 1 nm filter ahead of the polarizing
 # beamsplitter, shared by both channels -> 0.0042. delta scales with this value.
 DELTA_MOL_532_NARROW = 0.0042
 DELTA_MOL_532_BROAD = 0.0144
+# From 2026-12-01 18:30 local: Alluxa 532.2-0.2 OD6 (CWL 532.2 nm, FWHM 0.2 nm), in the same place (ahead of the
+# beamsplitter, both channels; user, 2026-12-02). The first rotational-Raman lines (N2 532.44 / 531.76 nm) fall
+# outside its passband, so only the Cabannes line is left -> 0.0036.
+DELTA_MOL_532_FILTER02 = 0.0036
+# Receiver filter history, local time. Keep in step with experiment_log_sheet.HARDWARE_CHANGES, which starts a new
+# setting block at the same moment so that no Auto run block mixes two filters.
+RECEIVER_FILTER_FIRST: Tuple[str, float] = ("1 nm", DELTA_MOL_532_NARROW)
+RECEIVER_FILTERS: List[Tuple[pd.Timestamp, str, float]] = [
+    (pd.Timestamp("2026-12-01 18:30"), "Alluxa 532.2-0.2 OD6, 0.2 nm", DELTA_MOL_532_FILTER02),
+]
+
+
+def receiver_filter_at(ts) -> Tuple[str, float]:
+    """(filter label, delta_mol) of the receiver at local time ``ts`` (the file time)."""
+    label, dm = RECEIVER_FILTER_FIRST
+    t = pd.Timestamp(ts) if ts is not None else pd.NaT
+    for when, lab, d in sorted(RECEIVER_FILTERS):
+        if pd.notna(t) and t >= when:
+            label, dm = lab, d
+    return label, dm
 
 # The molecular calibration window only works if the WEAK cross channel actually
 # sees it. Measured in the 4.5-5.5 km window: 2026-09-08 (clear) gives a median
@@ -778,7 +798,7 @@ def build_daily_depol_from_folders(
     cross_folder: Optional[Path],
     out_path: Path,
     *,
-    delta_mol: float = DELTA_MOL_532_NARROW,
+    delta_mol: Optional[float] = DELTA_MOL_532_NARROW,
     cal_rmin_m: float = 4500.0,
     cal_rmax_m: float = 5500.0,
     pattern: str = "*.dat",
@@ -904,6 +924,19 @@ def build_daily_depol_from_folders(
         pairs = kept
         if not pairs:
             raise ValueError(f"Every file has fewer than {float(min_shots):g} shots.")
+
+    # delta_mol None / "auto": the receiver filter at the file times (receiver_filter_at). A run that spans a
+    # filter change gets the value most of its files had, and a warning: split it (Auto run already does).
+    if delta_mol is None or str(delta_mol).strip().lower() == "auto":
+        picks = [receiver_filter_at(p[0]) for p in pairs]
+        label, delta_mol = max(set(picks), key=picks.count)
+        if logger:
+            logger(f"delta_mol {delta_mol:g} from the receiver filter at the file times ({label})")
+            if len(set(picks)) > 1:
+                logger("[WARN] these files span a receiver filter change ("
+                       + ", ".join(f"{lab}: {picks.count((lab, d))}" for lab, d in sorted(set(picks)))
+                       + f"); delta_mol {delta_mol:g} is used for all. Run each side on its own.")
+    delta_mol = float(delta_mol)
 
     ref_r: Optional[np.ndarray] = None
     ts_list: List[pd.Timestamp] = []

@@ -90,6 +90,11 @@ def fernald_sa(day: str) -> float:
     return float(FERNALD_SA)
 
 
+def _sa_measured_months() -> set:
+    from fernald_engine import SA_MEASURED_BY_MONTH
+    return set(SA_MEASURED_BY_MONTH)
+
+
 def dpath(root: Path, day: str) -> Path:
     import day_folder
     return day_folder.day_path(root, day, LAYOUT)
@@ -174,11 +179,14 @@ def plan_blocks(raw: Path) -> Tuple[List[Dict], Dict]:
     if not groups:
         return [], plan
     whole = len(groups) == 1 and len(groups[0][1]) == len(real)
+    hw_split = "hw" in real and real["hw"].nunique() > 1      # a hardware change (e.g. a new filter) in this day
     blocks = []
     for n, g in groups:
         b = g.iloc[0]
         hv = f"{int(b['hv_par'])}" + (f"-{int(b['hv_perp'])}" if b["hv_perp"] == b["hv_perp"] and int(b["hv_perp"]) != int(b["hv_par"]) else "")
         tag = "" if whole else f"block{n}-{b['bin_m']:g}m-{int(b['total_bins'])}bin-HV{hv}"
+        if tag and hw_split:
+            tag += f"-{b['hw'] or 'before'}"
         blocks.append({"n": n, "files": list(g["file"]), "tag": tag})
     return blocks, plan
 
@@ -496,7 +504,8 @@ def write_summary(dayd: Path, day: str, rec: Dict) -> Path:
          "- คาลิเบรต δ กับ Mini-MPL + จำแนกชนิด (ชีต Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class): K = "
          + ("ค่าเริ่มต้นของหน้า Depolarization" if DELTA_CAL_K is None else ("ปิด" if DELTA_CAL_K <= 0 else f"{DELTA_CAL_K:g}")),
          f"- Fernald lidar ratio S_a = {fernald_sa(day):g} sr ("
-         + ("ค่าที่วัดจาก Mini-MPL + AERONET ของเดือนนี้" if str(FERNALD_SA).lower() in ("", "monthly") else "ค่าจาก config")
+         + (("ค่าที่วัดจาก Mini-MPL + AERONET ของเดือนนี้" if int(day[5:7]) in _sa_measured_months()
+              else "ค่าเริ่มต้น ยังไม่ได้วัดเดือนนี้") if str(FERNALD_SA).lower() in ("", "monthly") else "ค่าจาก config")
          + (", S_a ตาม δ เปิด" if FERNALD_DELTA_SA else "") + ")", ""]
     if rec.get("warnings"):
         L += ["## ⚠ ต้องดู", *[f"- {w}" for w in rec["warnings"]], ""]

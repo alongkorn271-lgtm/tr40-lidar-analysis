@@ -57,6 +57,13 @@ AUTO_FINDINGS_TITLE = "สิ่งที่ Raw QC พบ (อัตโนม�
 MANUAL_NOTES_TITLE = "สิ่งที่ได้จากวันนี้ (กรอกเอง)"
 MANUAL_NOTE_ROWS = 6
 META_SHEET = "_auto"   # hidden: what the generator wrote, to tell it apart from hand edits
+# Hardware changes the raw headers cannot show (local time, label). A file that started on or after a change
+# belongs to a new setting block, because the calibrations differ across it (the 0.2 nm filter moved the
+# molecular depolarization calibration C from ~2.7 to ~1.65 at once; tools/alt_lab/filter_check.py).
+HARDWARE_CHANGES: List[Tuple[pd.Timestamp, str]] = [
+    (pd.Timestamp("2026-12-01 18:30"), "filter0.2nm"),     # Alluxa 532.2-0.2 OD6 (CWL 532.2 nm, FWHM 0.2 nm) installed
+]
+
 TH_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
 
 
@@ -110,6 +117,11 @@ def read_folder(folder: Path, env="auto") -> pd.DataFrame:
     key = D[["hv_par", "hv_perp", "bin_m", "total_bins", "disc_mv", "range_mv"]].astype(str).agg("|".join, axis=1)
     if "env_qs" in D and D["env_qs"].notna().any():
         key = key + "|qs" + D["env_qs"].ffill().bfill().astype(str)
+    t0 = D["start"].fillna(D["stop"]) if "start" in D else D["stop"]
+    D["hw"] = ""
+    for when, label in sorted(HARDWARE_CHANGES):
+        D.loc[t0 >= when, "hw"] = label
+    key = key + "|hw" + D["hw"]
     D["block"] = (key != key.shift()).cumsum()
     # a block is only a real change of setting if some file in it is a measurement
     return D

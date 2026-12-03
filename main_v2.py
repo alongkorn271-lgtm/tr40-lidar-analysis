@@ -1382,7 +1382,7 @@ class Step2Page(ctk.CTkFrame):
         self.out_path = tk.StringVar()
 
         self.bin_spacing_m = tk.DoubleVar(value=3.75)
-        self.dead_time_ns = tk.DoubleVar(value=4.8)
+        self.dead_time_ns = tk.DoubleVar(value=4.9)
         self.bg_mode = tk.StringVar(value="pretrigger")
         self.bg_start_m = tk.DoubleVar(value=0.0)
         self.bg_end_m = tk.DoubleVar(value=3750.0)
@@ -7329,10 +7329,10 @@ class Step6Page(ctk.CTkFrame):
         #    STANDALONE for a single-channel experiment without touching Step 2.
         #    All of these are forwarded to build_single_profile via nrb_kwargs.
         self.bin_spacing_m        = tk.DoubleVar(value=3.75)
-        self.dead_time_ns         = tk.DoubleVar(value=4.8)   # measured, see nrb_engine.DEFAULT_DEAD_TIME_NS
+        self.dead_time_ns         = tk.DoubleVar(value=4.9)   # measured, see nrb_engine.DEFAULT_DEAD_TIME_NS
         # Per-channel dead time (blank = use the shared value above).
-        self.dead_time_par        = tk.StringVar(value="4.7")
-        self.dead_time_perp       = tk.StringVar(value="5.0")
+        self.dead_time_par        = tk.StringVar(value="4.9")   # nrb_engine.DEAD_TIME_NS_PAR
+        self.dead_time_perp       = tk.StringVar(value="4.9")   # nrb_engine.DEAD_TIME_NS_PERP
         self.bg_mode              = tk.StringVar(value="pretrigger")
         self.first_signal_bin     = tk.IntVar(value=1025)
         self.first_signal_range_m = tk.DoubleVar(value=3.75)
@@ -7356,8 +7356,10 @@ class Step6Page(ctk.CTkFrame):
         # delta_mol follows the RECEIVER FILTER WIDTH: the first rotational-Raman
         # lines sit only 0.338 nm (N2) / 0.407 nm (O2) from 532 nm and are 75 %
         # depolarized, so a wider filter raises delta_mol from 0.0036 (Cabannes
-        # only) to 0.0144 (all Raman). Our receiver has a 1 nm filter -> 0.0042.
-        self.delta_mol_mode = tk.StringVar(value="Filter 1 nm (0.0042)")
+        # only) to 0.0144 (all Raman). Our receiver had a 1 nm filter (0.0042) and since 2026-12-01 18:30
+        # a 0.2 nm one (0.0036): "Auto by date" picks per run from the file times
+        # (depol_engine.receiver_filter_at).
+        self.delta_mol_mode = tk.StringVar(value="Auto by date (0.0042 / 0.0036)")
         self.delta_mol    = tk.DoubleVar(value=0.0042)
         # Cross-calibration of delta on the co-located Mini-MPL (aerosol_typing.K_DEFAULT) -> the
         # Depol_delta_v_cal / R_att / Depol_delta_p / Aerosol_class sheets; empty or 0 = off
@@ -7959,8 +7961,8 @@ class Step6Page(ctk.CTkFrame):
         ctk.CTkLabel(f, text="δ_mol (532 nm):", font=theme.F_SMALL,
                      text_color=theme.TEXT_SECONDARY).grid(row=0, column=0, padx=(0, 8))
         menu(f, self.delta_mol_mode,
-             ["Filter 1 nm (0.0042)", "Filter ≤0.5 nm (0.0036)", "Filter 2 nm (0.0058)",
-              "Broadband (0.0144)", "Custom"],
+             ["Auto by date (0.0042 / 0.0036)", "Filter 1 nm (0.0042)", "Filter ≤0.5 nm (0.0036)",
+              "Filter 2 nm (0.0058)", "Broadband (0.0144)", "Custom"],
              command=lambda _v: self._update_delta_mol_ui(), width=200,
              row=0, column=1, sticky="w")
         f = frame()
@@ -8031,7 +8033,7 @@ class Step6Page(ctk.CTkFrame):
         self.day_min_toggle_rate.set(75.0); self.day_max_toggle_rate.set(130.0)
         self.toggle_bg_switch_threshold_mhz.set(10.0)
         self.sig_start_m.set(0.0); self.sig_end_m.set(15000.0)
-        self.dead_time_ns.set(4.8)
+        self.dead_time_ns.set(4.9)
         self.preset_name.set(name)
         self._log(f"Preset applied: {name} (bin={bw:g} m, pretrigger="
                   f"{int(self.pretrigger_bins.get())} bins)")
@@ -8264,7 +8266,9 @@ class Step6Page(ctk.CTkFrame):
 
     def _update_delta_mol_ui(self):
         mode = self.delta_mol_mode.get()
-        if mode.startswith("Filter 1 nm"):
+        if mode.startswith("Auto"):
+            self._dm_entry.configure(state="disabled")   # the run picks 0.0042 / 0.0036 from the file times
+        elif mode.startswith("Filter 1 nm"):
             self.delta_mol.set(0.0042)
             self._dm_entry.configure(state="disabled")
         elif mode.startswith("Filter ≤0.5"):
@@ -8347,7 +8351,8 @@ class Step6Page(ctk.CTkFrame):
             messagebox.showerror("Error", "Choose an output path.")
             return
         try:
-            dmol = float(self.delta_mol.get())
+            dmol_auto = self.delta_mol_mode.get().startswith("Auto")
+            dmol = 1.0 if dmol_auto else float(self.delta_mol.get())   # 1.0 = placeholder for the check below
             cmin = float(self.cal_rmin_m.get())
             cmax = float(self.cal_rmax_m.get())
             pbins = int(self.pretrigger_bins.get())
@@ -8502,7 +8507,7 @@ class Step6Page(ctk.CTkFrame):
                 res = _depol_run(
                     Path(co), Path(cross), Path(out),
                     raw_qc=raw_qc_flags,
-                    delta_mol=dmol, cal_rmin_m=cmin, cal_rmax_m=cmax,
+                    delta_mol=("auto" if dmol_auto else dmol), cal_rmin_m=cmin, cal_rmax_m=cmax,
                     pattern=pat, pretrigger_bins=pbins,
                     date_str=date_str_val,
                     gluing_mode=glue_mode,
@@ -8563,7 +8568,7 @@ class Step6Page(ctk.CTkFrame):
                 self._safe(self._populate_times)
                 self._safe(self._log,
                            f"Depol done: {n_ok} pair(s) · C used (median) = {cmean:.2f} · "
-                           f"δ_mol={dmol} · cal {cmin:.0f}-{cmax:.0f} m")
+                           f"δ_mol={'auto (see above)' if dmol_auto else dmol} · cal {cmin:.0f}-{cmax:.0f} m")
                 self._safe(self._log, f"[OK] Saved: {Path(out).resolve()}")
                 self._safe(self.progress.set, 100.0); self._safe(self.pb.set, 1.0)
                 self._safe(self.status.set, "Done", "ok")

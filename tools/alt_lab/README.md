@@ -52,6 +52,10 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `typing_fernald_r.py` | Typing with the Fernald backscatter ratio as the amount axis instead of R_att: TR40 vs Mini-MPL class agreement for R_att ×0.73 / Fernald R / Fernald R + LOO scale. Result below. |
 | `typing_vs_aeronet.py` | Typing against AERONET (independent): column S_a and δ_p from the almucantar inversions, sphericity, fine-mode fraction (SDA) vs our δ_p and the daily mixed + dust share. Result below. |
 | `dp_threshold.py` | Where to put the spherical / mixed δ_p edge (0.06–0.15): TR40 vs MPL agreement, mixed + dust share, MPL daily share against AERONET. Result below. |
+| `alt_month_review.py` | November review of our own upper top (ALT_upper_m) against the typing's aerosol extent and the usable MPL PBL, plus rule variants (ml 0.7 / 0.5 / 0.3, typing-guided). Result below. |
+| `engine_days.py` | Runs today's pbl_engine `--two_layer` on days whose team-folder ALT workbooks are older (inputs rebuilt read-only, outputs in results/engine_days/). |
+| `radiosonde_pbl.py` | S8: Chiang Mai radiosonde (WMO 48327, IGRA v2) boundary-layer heights against our TR40 tops and the Mini-MPL S5 year. Result below. |
+| `alt_decide.py` | An ALT that decides by itself: every edge ≥ 30 % of the strongest is scored by edge strength, aerosol share below and aerosol left above, then a smooth daily path is chosen (Viterbi), with a confidence flag. No MPL inside the decision. Result below. |
 
 ## Results so far (Nov 2026, median |ALT − MPL PBL|, 1–14 → 16–23 Nov)
 | Setting | Score | Notes |
@@ -234,3 +238,136 @@ TR40 0.058 / 0.067 / 0.076 / 0.085, MPL 0.053 / 0.062 / 0.071 / 0.082.
   20 Nov 32 → 45 % same class going 0.08 → 0.10. These scores are lower than the night ones because of daytime
   noise and, on 24 Nov 02–09 h, the MPL reading "clean" under its pbls at 3–4 km. Its 4.5–5.5 km R_att reference
   is probably not clean there.
+
+## Our upper top over November (`alt_month_review.py`, 2026-12-02)
+Bench cache rebuilt from the Dec 2026 re-run. `build_cache.py --force` no longer treats `--force` as a day
+filter: before, it silently skipped every day. 634 profiles; 585 have both our upper top and a typing
+extent (R_att ≥ 1.3, ground-attached).
+
+- Our upper top sits more than 500 m under the typing extent in 69 % of the profiles (0–10 h: 84 %;
+  10–18 h: 54–58 %). Where the MPL reference is usable (177 profiles):
+  - our top − MPL PBL: −116 m;
+  - typing extent − MPL PBL: **+1,036 m**.
+  The coloured "haze" in the particle pictures runs up the soft aerosol tail or residual layer above the
+  layer top. At that height there is usually no edge at all: 53 % of the cases have no gradient minimum
+  within ±300 m. Our ALT marks the top of the main layer, as the MPL does.
+- Rule variants against the usable MPL PBL (median |Δ| tune → check, bias on check):
+
+| Rule | Score | Bias |
+|---|---|---|
+| **ml 0.7 (engine)** | **112 → 166 m** | −102 m |
+| ml 0.5 | 119 → 178 m | −63 m |
+| ml 0.3 | 219 → 208 m | −4 m |
+| Typing-guided (edge ≥ 30 % nearest the typing extent) | 189 → 203 m | −19 m |
+
+- Keep the engine rule. Lowering the edge limit or steering by the typing extent pulls the top up into the
+  tail and scores worse against the MPL. The particle picture's aerosol extent and the ALT answer different
+  questions: where any aerosol is, and where the layer ends.
+
+## S8: radiosonde as the boundary-layer reference (`radiosonde_pbl.py`, 2026-12-02)
+Data: IGRA v2 for WMO 48327 Chiang Mai (NOAA NCEI, public), in `MPL data/radiosonde_48327/` (gitignored).
+- **Temperature soundings exist only at 00 UTC (07:00 local), plus some 12 UTC (19:00).** The 06 and 18 UTC
+  entries are wind-only pilot reports, and the record stops on 2 Nov 2026 (also on the Wyoming mirror).
+- The public levels are mandatory + significant only (median 13 below 3 km). Heights are integrated
+  hypsometrically; the integrated thickness matches the reported mandatory heights to −1 m.
+- The TR40 overlap is only 6 soundings, so the large sample is the Mini-MPL S5 year (Mar 2025 – May 2026,
+  ±15 min, no MPL cloud below 3 km): 235 mornings at 07:00 and 101 evenings at 19:00.
+
+| 07:00 local (n 235) | Median height | − sonde parcel | − sonde moisture top |
+|---|---|---|---|
+| Sonde parcel mixed layer / SBI top / IGRA mixed layer | 133 / 269 / 146 m | | |
+| MPL lower top | 1,049 m | +880 m (ρ +0.10) | −897 m (ρ −0.03) |
+| MPL upper = RL_top | 1,589 m | +1,442 m | −310 m (\|Δ\| 1,026, ρ −0.01) |
+| MPL pbls | 1,559 m | +1,349 m | −400 m (ρ +0.06) |
+| Team PBLH (temperature-driven) | 257 m | **+122 m (\|Δ\| 178)** | |
+
+At 19:00 (n 101) the pattern is the same: sonde parcel 421 m, MPL lower 1,424 m, upper 2,099 m, team PBLH 762 m
+(+78 m against the parcel height).
+
+- At night, in the morning and in the evening the thermodynamic boundary layer is shallow, 130–500 m. It sits
+  below the lidar search floor (300 m) and near the TR40 profile start (150 m).
+  - Both lidar tops, and the MPL pbls, are aerosol layers (residual layer structure), about 0.8–1.4 km above it.
+  - They do not track the sonde's strongest θ or moisture gradient either (ρ ≈ 0). The coarse levels limit that test.
+- The S5 rule "PBL_m = lower top at night / in the morning" is therefore not the radiosonde PBL. It is an aerosol
+  layer top ~0.8 km higher. The temperature-driven team PBLH matches the sonde (+78 to +122 m).
+- The convective afternoon, where lidar tops are expected to be the PBL, cannot be checked: there are only 2
+  temperature soundings at 13:00. A daytime reference needs another source (e.g. ERA5 boundary-layer height,
+  which needs a free Copernicus account).
+
+## Self-deciding ALT and a confidence flag (`alt_decide.py`, 2026-12-02)
+The user wants the ALT only (no PBLH) and no manual picks. Every candidate edge is scored by:
+- s: edge strength;
+- f: share of the aerosol excess (R_att − 1)+ that lies below the edge;
+- a: aerosol left above, against below.
+
+score = √s · f · (1 − a). Then a per-day Viterbi path penalises jumps (λ per km), with λ chosen on 1–14 Nov.
+The MPL is used for the held-out check only.
+
+| Method | Tune 1–14 | Check 16–24 | Bias | 30-min jump |
+|---|---|---|---|---|
+| **Engine now (highest edge ≥ 70 %)** | **112 m** | **166 m** | −102 m | 99 m |
+| Decide, λ 2 | 111 m | 179 m | −73 m | 75 m |
+| Hybrid (decision only where the engine is uncertain and the decision is sure) | 112 m | 172 m | | |
+
+- As a picker, the decision does not beat the engine. It is smoother and less biased, but slightly worse on the check half.
+- **As a confidence flag it works without the MPL**, applied to the engine's own top:
+  - good = f ≥ 0.6, a ≤ 0.5, and a score at least 1.5× the next candidate: 43 % of the tops, 112 m from the MPL
+    (check half 140 m), against 164 m (208 m) for the rest;
+  - with f and a only: 57 % good at 117 m against 177 m.
+- **Written into pbl_engine (2026-12-02):** `alt_confidence()` adds `ALT_conf` (good / uncertain / none),
+  `ALT_share_below` (f), `ALT_aerosol_above` (a) and `ALT_edge_margin` at the end of the two-layer columns; the
+  existing columns are unchanged. `engine_days.py` on 4 and 20 Nov (81 profiles): same upper top and same flag as
+  the bench in 100 %. The particle-type pictures, `alt_month_strip.py` and `alt_compare_figs.py` draw the
+  uncertain tops as open circles. A rival-free top gets a blank `ALT_edge_margin` (it passes that test), not the text "inf".
+- **November re-run with the columns (2026-12-02, Auto run, 21 TR40 days, 634 profiles):** good 42 % · uncertain 55 %
+  · none 3 %. By day (10–17 h) good 55 %, at night (21–06 h) 33 %. Against the usable MPL: good 112 m (n 137),
+  uncertain 164 m (n 161), all 139 m. The uncertain tops are the dips into the layer (e.g. 1 Nov evening at ~1 km
+  under a 2–2.8 km haze layer: share below ~0.5; 20 Nov 00–04 h). A "good" top can still sit under the soft
+  typing tail (20 Nov 04–09 h: 1.4 km with haze typed to 2.4 km), because most of the aerosol is below it.
+
+## After the 0.2 nm filter (`filter_background.py`, `filter_check.py`, 2026-12-02)
+The 532 nm 0.2 nm filter went in on 2026-12-01 18:30 local. Data: 1 Dec 18:59–23:29 and 2 Dec 00:05–14:00 (34 files),
+against 16–30 Nov and 1 Dec before 18:30. Auto run now splits 1 Dec at the change (`experiment_log_sheet.HARDWARE_CHANGES`).
+
+| | Before | After |
+|---|---|---|
+| Photon background by day, ∥ (median / max) | 98 / 143 MHz | 22 / 30 MHz |
+| Photon background by day, ⊥ (median / max) | 109 / 143 MHz | 32 / 39 MHz |
+| Photon background at night | 0.02–0.18 MHz | 0.0003 MHz |
+| Midday N·τ of the background alone | 0.53–0.58 | ≤ 0.19 |
+| Depol molecular calibration C (night) | 2.62 | 1.67 |
+| Raw ⊥/∥ at 4.5–5.5 km | 0.0110 | 0.0070 |
+| K = δ_MPL / δ_TR40 above 900 m, night | 3.22 (80 profiles) | 2.45 (16 profiles; 1 Dec 2.27, 2 Dec 3.21) |
+| Glue gain ∥ / ⊥ | 87–96 / 91–93 | 94.7 / 89.2 |
+| Dead time τ from the raw rates, night ∥ / ⊥ (`deadtime_check.py`) | 5.10 / 4.93 ns | 4.77 / 4.84 ns |
+| ⊥ SNR ≥ 3 reach, day / twilight | 1.55 / 2.9 km | 2.15 / ≥ 6 km |
+| ALT_conf good, night / day | 35 / 53 % | 72 / 80 % (18 / 5 profiles) |
+
+- The laser signal did not drop across the change: the 1 Dec analog ∥ at 0.5–1 km is 44–58 mV before and 48–60 mV after.
+- The C step happens at once, at the same calibration SNR. The narrow filter blocks most of the rotational-Raman lines, so the
+  molecular δ the TR40 sees falls toward the 0.0042 the code assumes. Less ⊥ background at 5 km also helps. So δ_v reads about
+  1.6× higher for the same air, and the old K 3.36 over-reads δ_cal: 2 Dec shows 11 % "mixed" at 0.5–2.5 km, against 2–3 % before.
+- The dead time does not change with the filter (it belongs to the PMT and the discriminator, not the optics). Fit of
+  1/N = 1/(G·A) + τ per raw file, night, N 20–150 MHz: after the filter ∥ 4.77 (IQR 4.75–4.78), ⊥ 4.84 (4.82–4.85) ns, against
+  4.7 / 5.0 in `nrb_engine`. The ⊥ value before is 4.93 (4.90–4.96); the ∥ value before (5.10, IQR 4.90–5.96) is spread by
+  cloudy Nov nights (analog overload). Keep 4.7 / 5.0. The filter makes τ matter less: at the old midday 140 MHz a 0.16 ns
+  error gave ~7 % gain bias, at the new ≤ 40 MHz it gives < 1 %. Daytime fits (total rate minus a dark offset) are less clean.
+  Clean fits only (r² of the line ≥ 0.999, cloud tails bend it): ∥ 4.88 ns (77 files, 8 nights, night medians 4.77–5.03),
+  ⊥ 4.92 ns (128 files, 10 nights, 4.84–4.94). One τ ≈ 4.9 ns fits both; the Sep split (∥ 4.6–4.7 / ⊥ 5.0) does not hold up.
+  The post-filter night is the lowest of both (4.77 / 4.84): watch it.
+- Filter: Alluxa 532.2-0.2 OD6 (CWL 532.2 nm nominal at 0°, FWHM < 0.25 nm, T > 80 % at 532.2 nm, OD6 350–521 / 543–1200 nm).
+  The Nd:YAG line (~532.1 nm in air) sits near the blue half-maximum edge at 0°; tilt (~2°) or a converging beam shifts the
+  passband blue onto it. So near-range light (larger angles) may pass better than far-range light, and temperature or tilt
+  changes move the transmission. The first rotational-Raman lines (N2 532.44 / 531.76 nm) are outside: δ_mol ≈ 0.0036.
+  Day ⊥/∥ background ratio 1.36 on 2 Dec against 0.97–1.23 on every Nov day: if it stays, check for light reaching the ⊥ PMT
+  without passing the filter.
+- Glue (`glue_check.py`, from the NRB workbooks). By day every profile now glues (before: 84 % ∥ / 75 % ⊥; the rest went
+  photon only on PMT current or the day guard). Pre-trigger analog above dark 2.0 / 2.9 → 0.3 / 0.4 mV (limit 5).
+  ∥ by day: photon and scaled analog meet within 0.3 % in the blend zone (before 8 % low), and the day's own gain 93.9 ≈ the
+  night gain 94.8 the day uses (before 84 vs 92). ⊥ by day: a 5–6 % step remains at 0.6–0.8 km (photon high; the day's own gain
+  92.9 vs the night's 89.3), inside the ⊥ near-field tail; watch it. Night ⊥ meets at 1.00 before and after; night ∥ 0.91 → 0.97
+  (Nov had cloudier nights). All 18 post-filter night profiles fit their own gain (before ~1/3 took the override or fallback).
+  Night gain ∥ 94.8 is inside the Nov nights (90.7–96.5); ⊥ 89.3 is below them (91.3–92.7), HV 750 V unchanged: one night only.
+  The cloudy-night fallback 87 / 96 (Raw QC REF_GAIN) is off from both Nov (~93 / 92) and now; update it with K.
+- Two nights give K 2.27 and 3.21, so K, K(z), R_SCALE_TR40 and the ⊥ tail A(R) wait for about 7 clear post-filter nights.
+

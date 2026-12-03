@@ -45,7 +45,11 @@ def cosine_taper_weight(r: np.ndarray, r1: float, r2: float) -> np.ndarray:
 # 40-130 MHz, against -8 to -36 % with the former 3.06 ns (the manual's own test:
 # corrected photon and glued curve coincide above the max toggle rate). Daytime
 # Mini-MPL agreement improved with it (2026-09-14 day CV 41 -> 20 %).
-DEFAULT_DEAD_TIME_NS = 4.8
+DEFAULT_DEAD_TIME_NS = 4.9
+# Re-measured 2026-12-02 (tools/alt_lab/deadtime_check.py): 1/N = 1/(G*A) + tau on the raw night rates, 20-150 MHz,
+# fits with r2 >= 0.999 only (a cloud's analog overload tail bends the line). Parallel 4.88 ns (77 files, 8 nights,
+# night medians 4.77-5.03), perpendicular 4.92 ns (128 files, 10 nights, 4.84-4.94), the 0.2 nm filter night
+# included. One 4.9 ns fits both PMTs; the per-channel split below came from four September nights.
 # Per channel, from one criterion that does not need the gain: the glue gain must
 # not depend on rate. Scanning tau and scoring the spread of G across the bands
 # 10-20 / 20-40 / 40-80 / 80-130 MHz (2026-09-16, nights of 08/09/14/15 Sep) gives
@@ -53,8 +57,9 @@ DEFAULT_DEAD_TIME_NS = 4.8
 # both bin widths; the spread falls from 3.7-5.5 % at a shared 4.8 ns to 1.0-2.3 %.
 # Two PMTs of the same type differ in pulse height and width, and the observed
 # dead time is that combination against the discriminator (PM-HV manual 5.6-5.7).
-DEAD_TIME_NS_PAR = 4.7
-DEAD_TIME_NS_PERP = 5.0
+# Superseded 2026-12-02 by the re-measurement above (was parallel 4.7, perpendicular 5.0).
+DEAD_TIME_NS_PAR = 4.9
+DEAD_TIME_NS_PERP = 4.9
 
 # Night toggle window = where analog AND photon are both linear, so the glue gain
 # G = (photon_dt - bg)/(analog - bg) is flat. Measured 2026-09-15 by rate band

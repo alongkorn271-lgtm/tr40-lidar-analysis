@@ -42,6 +42,8 @@ depol_engine.py            depolarization (co/cross, δ)
 pbl_engine.py              PBL/ALT edge detection (FFT low-pass + HWCT Haar); --two_layer adds ALT_lower_m /
                            ALT_upper_m (height-adaptive Haar) + per-layer delta_v / R_att / delta_p, and the S5 layer
                            names + PBL_m / RL_top_m by sun-based period (new columns; existing ones unchanged)
+                           ALT_conf (good/uncertain/none, since 2026-12-02) + ALT_share_below / ALT_aerosol_above /
+                           ALT_edge_margin: the engine judges its own upper top without the MPL (tools/alt_lab/alt_decide.py)
 layer_classifier.py        cloud / layer classification
 fernald_engine.py          Fernald/Klett inversion → β_aer, α_aer, AOD
 aeronet_loader.py          AERONET AOD for constraint/validation
@@ -110,7 +112,15 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   night-gain pass. δ reads low = calibration, not a bug: against the co-located Mini-MPL
   K = δ_MPL/δ_TR40 = 3.36 above 900 m (1.41 at 180 m, see the near-range note; Nov 2026 nights,
   night-to-night CV 15 %; tools/alt_lab/delta_cal.py + nearfield_check.py). Re-measure after the 0.2 nm filter.
-- **Dead-time τ ≈ 4.8 ns** (measured); stderr propagates through dead-time as
+- **0.2 nm filter from 2026-12-01 18:30** (Alluxa 532.2-0.2 OD6: CWL 532.2 nm at 0°, FWHM 0.2 nm; the laser line sits near its blue edge) (`experiment_log_sheet.HARDWARE_CHANGES` starts a new setting block there, so
+  1 Dec runs as -block1 / -block2). Background by day 98 → 22 MHz (∥), night ~0. The depol C fell 2.7 → 1.65 at once
+  (narrow filter: less rotational Raman), so δ_v reads ~1.6× higher and K = 3.36 / K(z) / R_SCALE_TR40 are pre-filter
+  values: post-filter typing is provisional until re-measured (tools/alt_lab/filter_background.py, filter_check.py).
+  The filter sits where the 1 nm one was (ahead of the beamsplitter, both channels). δ_mol follows the filter by date
+  (`depol_engine.receiver_filter_at`: 0.0042 before, 0.0036 after; Depol page default "Auto by date"); add a future
+  filter to `RECEIVER_FILTERS` and `HARDWARE_CHANGES` together.
+- **Dead-time τ = 4.9 ns, both PMTs** (re-measured 2026-12-02 on 8–10 nights, tools/alt_lab/deadtime_check.py: ∥ 4.88,
+  ⊥ 4.92; was 4.7 / 5.0 from four Sep nights); the filter does not change it. stderr propagates through dead-time as
   σ/(1−Nτ)² (Licel §9.3).
 - **The laser fires at 20 Hz** although the header's laser-frequency field says 0010
   (2401 shots take 120 s). MPL `.nc` names are UTC → local = +7 h, so one UTC folder
