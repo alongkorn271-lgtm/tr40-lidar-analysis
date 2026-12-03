@@ -56,6 +56,8 @@ Settings are chosen on 1–14 Nov and checked on 16–23 Nov.
 | `engine_days.py` | Runs today's pbl_engine `--two_layer` on days whose team-folder ALT workbooks are older (inputs rebuilt read-only, outputs in results/engine_days/). |
 | `radiosonde_pbl.py` | S8: Chiang Mai radiosonde (WMO 48327, IGRA v2) boundary-layer heights against our TR40 tops and the Mini-MPL S5 year. Result below. |
 | `alt_decide.py` | An ALT that decides by itself: every edge ≥ 30 % of the strongest is scored by edge strength, aerosol share below and aerosol left above, then a smooth daily path is chosen (Viterbi), with a confidence flag. No MPL inside the decision. Result below. |
+| `filter_background.py`, `filter_check.py`, `filter_summary.py`, `glue_check.py`, `deadtime_check.py` | Before/after the 0.2 nm filter: background, K, reach, glue, dead time. Results in "After the 0.2 nm filter" below. |
+| `post_filter_recal.py` | One command for every receiver constant after the filter (K, K(z), ∥ near shape, ⊥ tail A(R), R_SCALE_TR40, glue fallback gains, dead-time check, C, background; `--sa` adds the month's S_a with an AERONET download). Writes `results/recal_post_filter/summary.md` + `proposed.json`; changes no code. Run when ~7 clear post-filter nights exist (leave-one-night-out needs ≥ 2, the K(z) table uses it from 3). |
 
 ## Results so far (Nov 2026, median |ALT − MPL PBL|, 1–14 → 16–23 Nov)
 | Setting | Score | Notes |

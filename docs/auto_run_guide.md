@@ -233,19 +233,31 @@ auto_run.bat --dry-run
 - **ไฟล์ผลเก่าค้าง:** ถ้าไฟล์ที่มาช้าทำให้วันที่รันแล้วถูกแบ่งเป็นหลาย block ไฟล์ผลชุดเดิมที่ไม่มี `-blockN` จะค้างอยู่ใน `out\` ให้ใช้ชุดที่มี `-blockN`
 - **QS ของเลเซอร์:** ยังไม่อยู่ในข้อมูล header ของ Licel ถ้าปรับ QS ระหว่างวัน ระบบจะยังไม่แยก block ให้ จะรองรับเมื่อได้ไฟล์ log ของเลเซอร์
 
-## 8. (ภายหลัง) ตั้งให้รันเองทุกวัน
+## 8. รันเองทุกวัน (ตั้งไว้แล้ว ตั้งแต่ 2026-12-03)
 
-เมื่อเครื่องเริ่มเดินต่อเนื่อง ตั้ง Windows Task Scheduler ให้รันทุกเช้าได้ เช่น 08:00 ด้วยคำสั่งนี้ (แก้ path ให้ตรงเครื่อง)
+เครื่องนี้มี task ชื่อ **TR40 auto run** ใน Windows Task Scheduler ซึ่งเรียก `auto_run.bat` วันละ 2 รอบ
 
-```bash
-schtasks /Create /TN "TR40 auto run" /TR "\"C:\Users\<ชื่อผู้ใช้>\Desktop\LiDAR Processing 2026-04-27\auto_run.bat\"" /SC DAILY /ST 08:00
-```
+| เวลา | ทำอะไร |
+|---|---|
+| 01:00 | รันวันที่เพิ่งจบ (ระบบรันวันหนึ่งได้หลังเที่ยงคืนของวันนั้นเท่านั้น) |
+| 08:30 | ดึงไฟล์ Mini-MPL ที่ขึ้น Drive หลังราว 07:00 แล้วรันวันที่ชุดไฟล์เปลี่ยนซ้ำ |
 
-- **เงื่อนไข:** task จะรันเฉพาะตอนผู้ใช้ login อยู่ ซึ่งเป็นเวลาเดียวกับที่ OneDrive sync ทำงาน
-- **รันมือพร้อมกันได้:** ระบบล็อกกันการรันซ้อนให้แล้ว
-- **ยกเลิก:**
-  ```bash
-  schtasks /Delete /TN "TR40 auto run"
+- **เงื่อนไข:** รันเฉพาะตอนผู้ใช้ login อยู่ (หน้าจอล็อกได้) ซึ่งเป็นเวลาเดียวกับที่ OneDrive sync ถ้าเครื่องปิดอยู่ตอนถึงเวลา task จะรันทันทีที่เปิดเครื่อง (Start when available)
+- **ระหว่างรัน:** จะมีหน้าต่าง console ขึ้นมา ปิดเองเมื่อเสร็จ log อยู่ใน `_auto\logs\`
+- **รันมือพร้อมกันได้:** ระบบล็อกกันการรันซ้อนให้แล้ว และ task ไม่เริ่มรอบใหม่ถ้ารอบเดิมยังไม่จบ
+- **ดูสถานะ / รันทันที / ยกเลิก (PowerShell):**
+  ```powershell
+  Get-ScheduledTask -TaskName "TR40 auto run" | Get-ScheduledTaskInfo
+  Start-ScheduledTask -TaskName "TR40 auto run"
+  Unregister-ScheduledTask -TaskName "TR40 auto run" -Confirm:$false
+  ```
+- **ตั้งใหม่บนเครื่องอื่น (PowerShell, แก้ path ให้ตรงเครื่อง):**
+  ```powershell
+  $repo = "C:\Users\<ชื่อผู้ใช้>\Desktop\LiDAR Processing 2026-04-27"
+  $a = New-ScheduledTaskAction -Execute "$repo\auto_run.bat" -WorkingDirectory $repo
+  $t = @((New-ScheduledTaskTrigger -Daily -At "01:00"), (New-ScheduledTaskTrigger -Daily -At "08:30"))
+  $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
+  Register-ScheduledTask -TaskName "TR40 auto run" -Action $a -Trigger $t -Settings $s
   ```
 
 ## 9. Data log เลเซอร์ และสถานะท้องฟ้า (all-sky)

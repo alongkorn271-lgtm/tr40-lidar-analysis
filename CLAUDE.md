@@ -119,6 +119,8 @@ tools/alt_lab/             offline ALT/PBL test bench vs Mini-MPL PBL (cache fro
   The filter sits where the 1 nm one was (ahead of the beamsplitter, both channels). δ_mol follows the filter by date
   (`depol_engine.receiver_filter_at`: 0.0042 before, 0.0036 after; Depol page default "Auto by date"); add a future
   filter to `RECEIVER_FILTERS` and `HARDWARE_CHANGES` together.
+  Re-measure everything at once with `tools/alt_lab/post_filter_recal.py` (`--sa` for the month's S_a): it writes
+  `results/recal_post_filter/summary.md` with current vs proposed values and changes no code.
 - **Dead-time τ = 4.9 ns, both PMTs** (re-measured 2026-12-02 on 8–10 nights, tools/alt_lab/deadtime_check.py: ∥ 4.88,
   ⊥ 4.92; was 4.7 / 5.0 from four Sep nights); the filter does not change it. stderr propagates through dead-time as
   σ/(1−Nτ)² (Licel §9.3).

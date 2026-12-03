@@ -9,7 +9,7 @@ near-ground signal is not building up toward the ground and reports S_a per mont
   near_ratio = mean(co + 2 cross, 120-250 m) / mean(co + 2 cross, 250-500 m), +/-30 min, as in the solve
   pbl_km     = median MPL pbls (first layer) in +/-30 min
 
-Reads results/mpl_lidar_ratio.csv (Jan-May 2026) and results/mpl_lidar_ratio_202611.csv, and cache_mpl/.
+Reads results/mpl_lidar_ratio.csv (Jan-May 2026) and every results/mpl_lidar_ratio_<YYYYMM>.csv, and cache_mpl/.
 Writes results/sa_well_mixed.csv and prints the tables.
 """
 from __future__ import annotations
@@ -46,8 +46,8 @@ def attach(D: pd.DataFrame, month: str) -> pd.DataFrame:
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    parts = [pd.read_csv(H / "results" / f, parse_dates=["t_lt"]) for f in
-             ("mpl_lidar_ratio.csv", "mpl_lidar_ratio_202611.csv") if (H / "results" / f).exists()]
+    files = [H / "results" / "mpl_lidar_ratio.csv"] + sorted((H / "results").glob("mpl_lidar_ratio_2[0-9][0-9][0-9][0-9][0-9].csv"))
+    parts = [pd.read_csv(f, parse_dates=["t_lt"]) for f in files if f.exists()]
     D = pd.concat(parts, ignore_index=True)
     D = D[D.S_a.notna()].reset_index(drop=True)
     D["near_ratio"], D["pbl_km"] = np.nan, np.nan
